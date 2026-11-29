@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Exporting comments…</title>
+  <link rel="icon" href="../../assets/icon-48.png" />
+  <link rel="stylesheet" href="../ui.css" />
+  <link rel="stylesheet" href="dashboard.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="../../assets/icon-48.png" alt="" width="28" height="28" />
+      <h1>LinkedIn Comment Exporter</h1>
+    </header>
+
+    <div id="fatal" class="banner error hidden"></div>
+
+    <section id="job" class="card hidden">
+      <div class="post">
+        <span class="label">Post</span>
+        <a id="post-link" target="_blank" rel="noopener"></a>
+      </div>
+
+      <div id="error" class="banner error hidden"></div>
+
+      <div class="progress-head">
+        <span id="status" class="status"></span>
+        <span id="message" class="muted"></span>
+      </div>
+      <div class="bar"><div id="bar-fill"></div></div>
+
+      <div class="stats">
+        <div><b id="stat-rows">0</b><span>comments collected</span></div>
+        <div><b id="stat-target">–</b><span>target</span></div>
+        <div id="stat-profiles-box" class="hidden"><b id="stat-profiles">0</b><span>profiles loaded</span></div>
+        <div id="stat-emails-box" class="hidden"><b id="stat-emails">0</b><span>emails found</span></div>
+        <div id="stat-phones-box" class="hidden"><b id="stat-phones">0</b><span>phone numbers</span></div>
+      </div>
+
+      <div class="row-options">
+        <span class="label">Rows</span>
+        <label class="check"><input id="opt-onePerPerson" type="checkbox" /><span>One row per person <span class="hint">(combines their comments)</span></span></label>
+        <label class="check"><input id="opt-skipAuthor" type="checkbox" /><span>Leave out the post author</span></label>
+        <label class="check"><input id="opt-skipReplies" type="checkbox" /><span>Leave out replies</span></label>
+      </div>
+
+      <div class="actions">
+        <button id="pause">Pause</button>
+        <button id="resume" class="hidden">Resume</button>
+        <span class="grow"></span>
+        <select id="format" aria-label="File type">
+          <option value="csv">CSV</option>
+          <option value="excel">Excel</option>
+          <option value="json">JSON</option>
+        </select>
+        <button id="download" class="primary" disabled>Download</button>
+      </div>
+      <p class="hint">Keep this tab open while the export runs. Progress is saved, so you can resume later from History.</p>
+    </section>
+
+    <details id="columns" class="card hidden">
+      <summary>
+        <span class="chevron" aria-hidden="true"></span>
+        <h2>Columns to export</h2>
+        <span id="columns-count" class="muted"></span>
+        <span class="grow"></span>
+        <span class="muted summary-hint">Choose columns</span>
+      </summary>
+      <div class="columns-body">
+        <div class="columns-actions">
+          <p class="hint">The most useful columns are ticked to start with. Your choice is saved and also used for auto-download and downloads from History.</p>
+          <span class="grow"></span>
+          <button id="columns-recommended" class="small">Recommended</button>
+          <button id="columns-all" class="small">Select all</button>
+          <button id="columns-none" class="small">Clear all</button>
+        </div>
+        <div id="column-groups"></div>
+      </div>
+    </details>
+
+    <section id="preview" class="card hidden">
+      <div class="preview-head">
+        <h2>Preview</h2>
+        <span id="preview-count" class="muted"></span>
+      </div>
+      <p class="hint">Shows the columns you've selected, exactly as they'll be exported. Scroll sideways to see them all.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr id="preview-head-row"></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="preview-empty" class="empty hidden">No columns selected.</div>
+    </section>
+  </div>
+
+  <script src="../../vendor/xlsx.mini.min.js"></script>
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>

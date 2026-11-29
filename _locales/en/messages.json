@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "LinkedIn Comment Exporter",
+    "description": "Extension name"
+  },
+  "extDescription": {
+    "message": "Export the people who commented on a LinkedIn post, with their comments, profile details and (optionally) work emails, to CSV, Excel or JSON.",
+    "description": "Extension description"
+  }
+}

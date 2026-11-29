@@ -1,0 +1,36 @@
+html, body { width: 420px; }
+header {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px; font-weight: 700; font-size: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.tabs { display: flex; border-bottom: 1px solid var(--border); padding: 0 8px; }
+.tabs button {
+  border: 0; border-radius: 0; background: none; color: var(--muted);
+  padding: 9px 10px; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.tabs button:hover:not(:disabled) { color: var(--fg); }
+.tabs button.active { color: var(--brand); border-bottom-color: var(--brand); font-weight: 600; }
+main { padding: 14px; max-height: 520px; overflow-y: auto; }
+.wide { width: 100%; padding: 9px; }
+.error-text { color: var(--danger); }
+.end { justify-content: flex-end; margin-top: 10px; }
+.saved { color: var(--ok); }
+summary { cursor: pointer; font-weight: 600; }
+code { font-size: 11px; background: var(--bg-soft); padding: 1px 4px; border-radius: 4px; }
+
+.empty { color: var(--muted); text-align: center; padding: 30px 0; }
+.job {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 9px 10px; margin-bottom: 8px;
+}
+.job-title {
+  font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.job-meta { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+.job-actions { display: flex; gap: 6px; align-items: center; }
+.pill {
+  display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px;
+  background: var(--bg-soft); color: var(--muted);
+}
+.pill.done { background: color-mix(in srgb, var(--ok) 15%, var(--bg)); color: var(--ok); }

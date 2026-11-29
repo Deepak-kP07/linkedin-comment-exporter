@@ -1,0 +1,11 @@
+{
+  "name": "linkedin-comment-exporter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome extension: export LinkedIn post comments (with profiles and work emails) to CSV / Excel / JSON.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/",
+    "zip": "zip -r ../linkedin-comment-exporter.zip manifest.json _locales assets src vendor -x '*.DS_Store'"
+  }
+}

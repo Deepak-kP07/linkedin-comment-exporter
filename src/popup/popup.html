@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>LinkedIn Comment Exporter</title>
+  <link rel="stylesheet" href="../ui.css" />
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <img src="../../assets/icon-48.png" alt="" width="22" height="22" />
+    <span>LinkedIn Comment Exporter</span>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="export" class="active">Export</button>
+    <button role="tab" data-tab="history">History</button>
+    <button role="tab" data-tab="settings">Settings</button>
+    <button role="tab" data-tab="email">Email finder</button>
+  </nav>
+
+  <main>
+    <!-- EXPORT -->
+    <section id="tab-export" class="tab">
+      <div id="login-warning" class="banner warn hidden">
+        You're not logged in to LinkedIn.
+        <a href="https://www.linkedin.com/login" target="_blank">Log in</a>, then reopen this popup.
+      </div>
+
+      <div class="field">
+        <h2>Post link</h2>
+        <input id="post-url" type="text" spellcheck="false"
+          placeholder="https://www.linkedin.com/posts/... or /feed/update/urn:li:activity:..." />
+        <div id="url-error" class="hint error-text hidden"></div>
+      </div>
+
+      <div class="field">
+        <h2>Sort by</h2>
+        <div class="segmented">
+          <label><input type="radio" name="sort" value="RELEVANCE" checked />Most relevant</label>
+          <label><input type="radio" name="sort" value="REVERSE_CHRONOLOGICAL" />Most recent</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <h2>Max comments to export</h2>
+        <div class="row">
+          <input id="limit-range" class="grow" type="range" min="10" max="50000" step="10" value="2500" />
+          <input id="limit" type="number" min="1" max="50000" value="2500" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="check">
+          <input id="with-profile" type="checkbox" />
+          <span>Include profile details <span class="hint">(current company, full work experience, education, skills, languages, location… one extra request per person, so it's slower)</span></span>
+        </label>
+        <label class="check">
+          <input id="with-contact" type="checkbox" />
+          <span>Include contact info <span class="hint">(email, phone, websites, Twitter. LinkedIn only shows these for people who share them with you, mostly your 1st-degree connections. One more request per person.)</span></span>
+        </label>
+        <label class="check" id="with-email-label">
+          <input id="with-email" type="checkbox" />
+          <span>Find work emails with Hunter.io <span class="hint" id="email-hint"></span></span>
+        </label>
+      </div>
+
+      <button id="start" class="primary wide" disabled>Export comments</button>
+    </section>
+
+    <!-- HISTORY -->
+    <section id="tab-history" class="tab hidden">
+      <div id="history-list"></div>
+      <div id="history-empty" class="empty hidden">No exports yet.</div>
+      <div class="row end">
+        <button id="clear-history" class="danger small">Clear all history</button>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="tab-settings" class="tab hidden">
+      <div class="field">
+        <h2>File type</h2>
+        <div class="segmented">
+          <label><input type="radio" name="exportType" value="csv" />CSV</label>
+          <label><input type="radio" name="exportType" value="excel" />Excel</label>
+          <label><input type="radio" name="exportType" value="json" />JSON</label>
+        </div>
+        <div class="hint">Choose which columns to include on the export's dashboard page.</div>
+      </div>
+
+      <div class="field">
+        <label class="check"><input id="autoDownload" type="checkbox" /><span>Download automatically when an export finishes</span></label>
+        <label class="check"><input id="splitDownload" type="checkbox" /><span>Also download a file for every 1,000 rows (safe for large exports)</span></label>
+      </div>
+
+      <div class="field">
+        <h2>Delay between LinkedIn requests</h2>
+        <div class="row">
+          Random between <input id="delayMin" type="number" min="1" max="120" /> and
+          <input id="delayMax" type="number" min="1" max="300" /> seconds
+        </div>
+        <div class="row" style="margin-top:8px">
+          Take a <input id="pauseMinutes" type="number" min="0" max="500" /> minute break every
+          <input id="pauseEvery" type="number" min="0" max="1000" /> requests
+        </div>
+        <div class="hint">Longer delays lower the chance of LinkedIn rate-limiting your account.</div>
+      </div>
+
+      <details class="field">
+        <summary>Advanced</summary>
+        <div class="field" style="margin-top:8px">
+          <h2>Comments query ID</h2>
+          <input id="commentsQueryId" type="text" spellcheck="false" />
+          <div class="hint">If exports stop finding comments, LinkedIn may have changed this. Open a post on linkedin.com, open DevTools → Network, search for <code>voyagerSocialDashComments</code> and copy the <code>queryId</code> value.</div>
+        </div>
+        <div class="field">
+          <h2>Profile decoration ID</h2>
+          <input id="profileDecoration" type="text" spellcheck="false" />
+        </div>
+        <button id="reset-advanced" class="small">Reset to defaults</button>
+      </details>
+      <div id="settings-saved" class="hint saved hidden">Saved ✓</div>
+    </section>
+
+    <!-- EMAIL FINDER -->
+    <section id="tab-email" class="tab hidden">
+      <p class="hint" style="margin-top:0">
+        Work emails are looked up with <a href="https://hunter.io" target="_blank">Hunter.io</a> using your own API key.
+        Each lookup uses one Hunter search credit. Email lookup needs profile details, so they're loaded automatically. If you also turn on contact info, the export's <b>Best Email</b> column prefers the email from LinkedIn and falls back to Hunter.
+      </p>
+      <div class="field">
+        <h2>Hunter API key</h2>
+        <div class="row">
+          <input id="hunter-key" type="password" class="grow" spellcheck="false" autocomplete="off" />
+          <button id="hunter-save" class="primary">Test &amp; save</button>
+        </div>
+        <div id="hunter-status" class="hint"></div>
+      </div>
+      <div class="field">
+        <h2>Extra wait between email lookups</h2>
+        <div class="row"><input id="email-delay" type="number" min="0" max="600" step="0.5" /> seconds</div>
+      </div>
+      <button id="hunter-remove" class="danger small">Remove API key</button>
+    </section>
+  </main>
+
+  <script src="../../vendor/xlsx.mini.min.js"></script>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
