@@ -276,15 +276,12 @@ $('clear-history').addEventListener('click', async () => {
 
 const NUM_FIELDS = ['delayMin', 'delayMax', 'pauseEvery', 'pauseMinutes'];
 const TEXT_FIELDS = ['commentsQueryId', 'profileDecoration'];
-const BOOL_FIELDS = ['autoDownload', 'splitDownload'];
 
 async function initSettingsTab() {
   const s = await getSettings();
   document.querySelector(`input[name="exportType"][value="${s.exportType}"]`).checked = true;
   NUM_FIELDS.forEach((k) => ($(k).value = s[k]));
   TEXT_FIELDS.forEach((k) => ($(k).value = s[k]));
-  BOOL_FIELDS.forEach((k) => ($(k).checked = s[k]));
-  $('splitDownload').disabled = !s.autoDownload;
 }
 
 let savedTimer;
@@ -300,11 +297,8 @@ async function persistSettings() {
     pauseMinutes: Math.max(0, Number($('pauseMinutes').value) || 0),
     commentsQueryId: $('commentsQueryId').value.trim() || DEFAULT_SETTINGS.commentsQueryId,
     profileDecoration: $('profileDecoration').value.trim() || DEFAULT_SETTINGS.profileDecoration,
-    autoDownload: $('autoDownload').checked,
-    splitDownload: $('autoDownload').checked && $('splitDownload').checked,
   };
   await saveSettings(patch);
-  $('splitDownload').disabled = !patch.autoDownload;
   $('settings-saved').classList.remove('hidden');
   clearTimeout(savedTimer);
   savedTimer = setTimeout(() => $('settings-saved').classList.add('hidden'), 1200);

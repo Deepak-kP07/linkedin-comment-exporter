@@ -267,8 +267,8 @@ globalThis.fetch = async (url, opts = {}) => {
 // ---------------- imports (after mocks) ----------------
 const { parsePostInput, fallbackSocialDetailUrn } = await import('../src/lib/postUrl.js');
 const { parseProfileInput, isProfilePage } = await import('../src/lib/profileUrl.js');
-const { parseCommentsResponse, findSocialDetailUrnInHtml, parseProfile, parseContactInfo, yearsOfExperience, domainFromUrl, parseProfilePosts, postedAtFromId, denormalize } = await import('../src/lib/parse.js');
-const { toTable, toCsv, toJson, availableGroups, applyRowOptions, COLUMN_GROUPS, POST_COLUMN_GROUPS, DEFAULT_HIDDEN, resolveHidden, exportFileBase } = await import('../src/lib/export.js');
+const { parseCommentsResponse, findSocialDetailUrnInHtml, parseProfile, parseContactInfo, yearsOfExperience, domainFromUrl, parseProfilePosts, postedAtFromId, denormalize, findImpressions } = await import('../src/lib/parse.js');
+const { toTable, toCsv, toJson, availableGroups, applyRowOptions, COLUMN_GROUPS, POST_COLUMN_GROUPS, DEFAULT_HIDDEN, resolveHidden, exportFileBase, formatTime } = await import('../src/lib/export.js');
 const storage = await import('../src/lib/storage.js');
 const { ExportJob, PostsJob, jobRunner, STATUS } = await import('../src/dashboard/job.js');
 
@@ -625,7 +625,8 @@ test('posts table: columns, reactions by type, leave out plain reposts', () => {
   assert.deepEqual(t.fields, allPostFields);
   assert.equal(new Set(allPostFields).size, allPostFields.length);
   const r1 = t.data[0];
-  assert.equal(r1['Posted At'], new Date(BASE_MS - 86400000).toISOString());
+  assert.equal(r1['Posted At'], formatTime(BASE_MS - 86400000));
+  assert.match(r1['Posted At'], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   assert.equal(r1['Total Engagement'], 11 + 1 + 1);
   assert.equal(r1.Likes, 9);
   assert.equal(r1.Celebrates, 2);
@@ -707,4 +708,56 @@ test('end-to-end comments from a posts export: one post after another, tagged wi
   // Plain single-post comment exports don't get the post columns
   const { comments } = parseCommentsResponse(commentsPage(0, 2));
   assert.ok(!toTable(comments).fields.includes('Post Url'));
+});
+
+test('formatTime: local "YYYY-MM-DD HH:mm"', () => {
+  const d = new Date(2026, 10, 28, 9, 5, 33); // 28 Nov 2026, 09:05:33 local time
+  assert.equal(formatTime(d.getTime()), '2026-11-28 09:05');
+  assert.equal(formatTime(null), '');
+  assert.equal(formatTime(NaN), '');
+});
+
+test('findImpressions: numeric fields or "1,234 impressions" text, else empty', () => {
+  assert.equal(findImpressions({ a: { analytics: { numImpressions: 812 } } }), 812);
+  assert.equal(findImpressions({ footer: { text: { text: '1,234 impressions' } } }), 1234);
+  assert.equal(findImpressions({ x: [{ y: '2.5K impressions' }] }), 2500);
+  assert.equal(findImpressions({ text: 'My post about impressions and 5 impressions of it' }), '');
+  assert.equal(findImpressions(postUpdate(1)), '');
+  // reaches the posts parser
+  const own = { ...postUpdate(1), analyticsFooter: { text: { text: '3,210 impressions' } } };
+  assert.equal(parseProfilePosts({ elements: [own], metadata: {} }, { publicIdentifier: 'jane-doe' }).posts[0].impressions, 3210);
+});
+
+test('posts from a real response shape: liked posts, mentions next to bold unicode text', () => {
+  const who = { publicIdentifier: 'jane-doe', name: 'Jane Doe' };
+  const actor = (name, id) => ({ name: { text: name }, navigationContext: { actionTarget: `https://www.linkedin.com/in/${id}?miniProfileUrn=x` } });
+  const social = (urn, n) => ({ urn, threadId: urn.replace('urn:li:', ''), dashEntityUrn: `urn:li:fsd_socialDetail:(${urn},${urn},urn:li:highlightedReply:-)`, totalSocialActivityCounts: { numComments: n, numLikes: n, numShares: 0, reactionTypeCounts: [{ count: n, reactionType: 'LIKE' }] } });
+  const own = {
+    updateMetadata: { urn: 'urn:li:activity:7533017434300162048' },
+    actor: actor('Jane Doe', 'jane-doe'),
+    // "𝗝𝗮𝗻 𝟮𝟬𝟮𝟱. I joined Acme" — LinkedIn's offset 19 counts the bold letters once each
+    commentary: { text: { text: '𝗝𝗮𝗻 𝟮𝟬𝟮𝟱. I joined Acmeco believing #Startups', attributes: [{ start: 19, length: 6, type: 'COMPANY_NAME' }] } },
+    socialDetail: social('urn:li:ugcPost:7530722154334769152', 5),
+  };
+  const ownWithEntity = { ...own, commentary: { text: { text: 'Hi Zopkit', attributes: [{ start: 3, length: 6, type: 'COMPANY_NAME', miniCompany: { name: 'Zopkit' } }] } } };
+  const liked = {
+    updateMetadata: { urn: 'urn:li:activity:7519764197195497472' },
+    header: { text: { text: 'Jane Doe likes this' } },
+    actor: actor('Lakshmi K', 'lakshmi-k'),
+    commentary: { text: { text: 'Partner with us' } },
+    socialDetail: social('urn:li:activity:7519763710911913985', 12),
+  };
+  const commented = { ...liked, header: { text: { text: 'Jane Doe commented on this' } } };
+  const { posts } = parseProfilePosts({ elements: [own, ownWithEntity, liked, commented], metadata: { paginationToken: '' } }, who);
+  assert.equal(posts[0].mentions, 'Acmeco');
+  assert.equal(posts[0].postType, 'Original');
+  assert.equal(posts[0].socialDetailUrn, 'urn:li:fsd_socialDetail:(urn:li:ugcPost:7530722154334769152,urn:li:ugcPost:7530722154334769152,urn:li:highlightedReply:-)');
+  assert.equal(posts[1].mentions, 'Zopkit');
+  assert.equal(posts[2].postType, 'Liked');
+  assert.equal(posts[2].originalAuthor, 'Lakshmi K');
+  assert.equal(posts[2].originalPostUrl, 'https://www.linkedin.com/feed/update/urn:li:activity:7519763710911913985/');
+  assert.equal(posts[2].authorName, 'Jane Doe');
+  assert.equal(posts[3].postType, 'Commented');
+  // "Only their own posts" leaves out liked/commented/reposted posts
+  assert.deepEqual(applyRowOptions(posts, { skipReposts: true }).map((p) => p.postType), ['Original', 'Original']);
 });

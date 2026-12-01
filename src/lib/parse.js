@@ -435,8 +435,14 @@ function mentionsOf(commentary) {
   for (const a of attrs) {
     const kind = a.type || Object.keys(a.detailData || a.detailDataUnion || {})[0] || '';
     if (!/PROFILE_MENTION|COMPANY_NAME|profileMention|companyName|SCHOOL_NAME/i.test(kind)) continue;
-    if (typeof a.start !== 'number' || !a.length) continue;
-    const name = full.slice(a.start, a.start + a.length).trim();
+    // Prefer the entity's own name; otherwise cut it from the text. LinkedIn's offsets count
+    // characters (code points), so styled 𝗯𝗼𝗹𝗱 letters must not be counted twice.
+    const p = a.miniProfile;
+    let name = a.miniCompany?.name || (p ? [p.firstName, p.lastName].filter(Boolean).join(' ') : '');
+    if (!name && typeof a.start === 'number' && a.length) {
+      name = Array.from(full).slice(a.start, a.start + a.length).join('');
+    }
+    name = name.trim();
     if (name) names.push(name);
   }
   return [...new Set(names)].join(', ');
@@ -491,17 +497,24 @@ export function parsePostUpdate(u, owner = {}) {
     originalAuthorUrl = cleanLink(reshared.actor?.navigationContext?.actionTarget || '');
     const rm = String(reshared.updateMetadata?.urn || reshared.entityUrn || '').match(POST_URN_RE);
     if (rm) originalPostUrl = `https://www.linkedin.com/feed/update/${rm[0]}/`;
-  } else if (/repost|reshare/i.test(header) || actorIsSomeoneElse) {
-    postType = 'Repost';
+  } else if (actorIsSomeoneElse || /repost|reshare|likes|celebrates|supports|loves|finds this|reacted|comment/i.test(header)) {
+    // Someone else's post that shows up in their activity: "… reposted this", "… likes this",
+    // "… commented on this". The engagement numbers belong to that original post.
+    postType = /comment/i.test(header)
+      ? 'Commented'
+      : /likes|celebrates|supports|loves|finds this|reacted/i.test(header)
+        ? 'Liked'
+        : 'Repost';
     originalAuthor = text(actor.name);
     originalAuthorUrl = actorLink;
-    originalPostUrl = `https://www.linkedin.com/feed/update/${urn}/`;
+    const thread = String(u.socialDetail?.urn || u.socialDetail?.threadId || '').match(/(activity|ugcPost|share):(\d+)/);
+    originalPostUrl = `https://www.linkedin.com/feed/update/${thread ? `urn:li:${thread[1]}:${thread[2]}` : urn}/`;
   }
 
   const body = ownText || (reshared ? text(reshared.commentary?.text) : '');
   const media = parseMedia(u.content || reshared?.content);
 
-  const social = u.socialDetail || (postType === 'Repost' ? null : reshared?.socialDetail) || {};
+  const social = u.socialDetail || {};
   const counts = social.totalSocialActivityCounts || {};
   const reactionCounts = {};
   for (const r of counts.reactionTypeCounts || []) {
@@ -537,12 +550,44 @@ export function parsePostUpdate(u, owner = {}) {
     comments,
     reposts,
     videoViews: counts.numViews ?? '',
-    impressions: counts.numImpressions ?? '',
+    impressions: counts.numImpressions ?? findImpressions(u),
     authorName: owner.name || (postType === 'Original' ? text(actor.name) : ''),
     authorHeadline: owner.headline || (postType === 'Original' ? text(actor.description) : ''),
     authorUrl: owner.url || (postType === 'Original' ? actorLink : ''),
     socialDetailUrn,
   };
+}
+
+/**
+ * Impressions are only sent for your own posts, and not in a documented place. Look for
+ * a numeric field named like "impressions", or rendered text such as "1,234 impressions".
+ * Returns '' when there's nothing (always the case for other people's posts).
+ */
+export function findImpressions(update) {
+  let found = '';
+  const walk = (v, depth) => {
+    if (found !== '' || v == null || depth > 12) return;
+    if (typeof v === 'string') {
+      const m = v.match(/^\s*([\d][\d,.]*)\s*([KkMm])?\s+impressions?\s*$/);
+      if (m) {
+        const n = parseFloat(m[1].replace(/,/g, ''));
+        const mult = { k: 1e3, m: 1e6 }[(m[2] || '').toLowerCase()] || 1;
+        found = Math.round(n * mult);
+      }
+      return;
+    }
+    if (typeof v !== 'object') return;
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
+    for (const [k, val] of Object.entries(v)) {
+      if (/impression/i.test(k) && typeof val === 'number') {
+        found = val;
+        return;
+      }
+      walk(val, depth + 1);
+    }
+  };
+  walk(update, 0);
+  return found;
 }
 
 function decodeSafe(s) {

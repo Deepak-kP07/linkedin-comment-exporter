@@ -25,12 +25,14 @@ It's plain JavaScript with no build step and no backend: everything runs in your
 1. Open a LinkedIn post (or copy its link) and click the extension icon. If the current tab is a post, its link is filled in for you.
 2. Choose the sort order, the maximum number of comments, and optionally **Include profile details**, **Include contact info** and **Find work emails**.
 3. Click **Export comments**. A dashboard tab opens and shows progress. Keep that tab open while the export runs.
-4. Optionally open **Columns to export** (collapsed by default) to choose columns. The most useful ones are ticked to start with: name, headline, profile link, comment, current company and job title, experience, education, skills, location, and the email and phone columns. Tick or untick single columns or whole groups, or use **Recommended**, **Select all** and **Clear all**. Your choice is saved and used for every download, including auto-download and downloads from **History**. The **Preview** table shows the latest rows with exactly the selected columns. Scroll sideways to see them all.
+4. Optionally open **Columns to export** (collapsed by default) to choose columns. The most useful ones are ticked to start with: name, headline, profile link, comment, current company and job title, experience, education, skills, location, and the email and phone columns. Tick or untick single columns or whole groups, or use **Recommended**, **Select all** and **Clear all**. Your choice is saved and used for every download, including downloads from **History**. The **Preview** table shows the latest rows with exactly the selected columns. Scroll sideways to see them all.
 5. Choose the **Rows** options above the Download button:
    - **One row per person** (on by default): someone who commented several times, often the post author replying to everyone, appears once. Their comments are combined in **Comment Text**, and **Comment Count** says how many there were. The other comment columns come from their first top-level comment.
    - **Leave out the post author**: removes the author's own comments and replies.
    - **Leave out replies**: keeps only top-level comments.
-6. Click **Download**, or turn on auto-download in **Settings**.
+6. Click **Download**. Nothing downloads automatically. The same button is also at the bottom of **Columns to export** and next to **Preview**, so you can download right after picking columns.
+
+Times (**Comment Time**, **Posted At**) are in your computer's time zone, as `2026-11-28 09:45`, which Excel and Google Sheets read as a date and time.
 
 Unfinished exports can be resumed from the **History** tab, which keeps the last 100 exports.
 
@@ -43,11 +45,11 @@ Unfinished exports can be resumed from the **History** tab, which keeps the last
 
 Each post row has:
 - **Post:** Post Url, Posted At, Post Text, Hashtags, Mentions, Post ID, Share Url
-- **Type & media:** Post Type (Original / Quote repost / Repost), Media Type (Text, Image, Video, Document, Article / link, Poll, …), Media Url, Link Url, Link Title, Original Author, Original Author Link, Original Post Url
+- **Type & media:** Post Type (Original / Quote repost / Repost / Liked / Commented), Media Type (Text, Image, Video, Document, Article / link, Poll, …), Media Url, Link Url, Link Title, Original Author, Original Author Link, Original Post Url
 - **Engagement:** Total Engagement (reactions + comments + reposts), Reactions, Comments, Reposts, reactions by type (Likes, Celebrates, Supports, Loves, Insightfuls, Funnies), Video Views, Impressions
 - **Author:** Author Name, Author Headline, Author Profile Link
 
-**Reach and impressions aren't public.** LinkedIn shows them only to the post's author, so **Impressions** (and usually **Video Views**) stay empty for other people's posts. For a plain repost, the numbers are the original post's. **Posted At** comes from the post's ID, which contains its creation time. For a plain repost that may be the original post's time. Company pages aren't supported yet.
+**Reach and impressions aren't public.** LinkedIn shows them only to the post's author, and this feed doesn't include them even then, so **Impressions** and **Video Views** are usually empty. For Repost, Liked and Commented rows, the numbers are the original post's. **Posted At** comes from the post's ID, which contains its creation time. For a plain repost that may be the original post's time. Company pages aren't supported yet.
 
 Accepted profile links: `https://www.linkedin.com/in/<name>/` (any sub-page, such as `/recent-activity/all/`, works too) and `https://www.linkedin.com/in/ACoAA…` internal ids.
 
@@ -61,8 +63,6 @@ Accepted links:
 | Setting | Default | Notes |
 |---|---|---|
 | File type | CSV | CSV (UTF-8 with BOM, opens in Excel), Excel `.xlsx`, or JSON |
-| Auto-download | on | Downloads the file when an export finishes |
-| Split download | off | Also downloads one file per 1,000 rows |
 | Delay between requests | 5–12 s | A random delay between LinkedIn requests |
 | Long break | 2 min every 20 requests | Helps avoid LinkedIn rate limits |
 | Comments query ID | built in | See **Troubleshooting** |

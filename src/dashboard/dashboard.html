@@ -45,7 +45,7 @@
         <label class="check comments-only"><input id="opt-onePerPerson" type="checkbox" /><span>One row per person <span class="hint">(combines their comments)</span></span></label>
         <label class="check comments-only"><input id="opt-skipAuthor" type="checkbox" /><span>Leave out the post author</span></label>
         <label class="check comments-only"><input id="opt-skipReplies" type="checkbox" /><span>Leave out replies</span></label>
-        <label class="check posts-only hidden"><input id="opt-skipReposts" type="checkbox" /><span>Leave out plain reposts <span class="hint">(keeps reposts where they added their own text)</span></span></label>
+        <label class="check posts-only hidden"><input id="opt-skipReposts" type="checkbox" /><span>Only their own posts <span class="hint">(leaves out posts by others that they reposted, liked or commented on; keeps reposts where they added their own text)</span></span></label>
       </div>
 
       <div class="actions">
@@ -59,12 +59,12 @@
         </select>
         <button id="download" class="primary" disabled>Download</button>
       </div>
-      <p class="hint">Keep this tab open while the export runs. Progress is saved, so you can resume later from History.</p>
+      <p class="hint">Keep this tab open while the export runs. Progress is saved, so you can resume later from History. Nothing downloads automatically: click Download when you're ready.</p>
     </section>
 
     <section id="from-posts" class="card hidden">
       <h2>Export comments from these posts</h2>
-      <p class="hint">Collects the comments on each post above into one file, one post after another, with the same delays. Each row says which post the comment was on. Posts without comments are skipped, and so are plain reposts if <b>Leave out plain reposts</b> is ticked.</p>
+      <p class="hint">Collects the comments on each post above into one file, one post after another, with the same delays. Each row says which post the comment was on. Posts without comments are skipped, and so are other people's posts if <b>Only their own posts</b> is ticked.</p>
       <div class="fp-grid">
         <label>Sort comments by
           <select id="fp-sort">
@@ -95,13 +95,18 @@
       </summary>
       <div class="columns-body">
         <div class="columns-actions">
-          <p class="hint">The most useful columns are ticked to start with. Your choice is saved and also used for auto-download and downloads from History.</p>
+          <p class="hint">The most useful columns are ticked to start with. Your choice is saved and also used for downloads from History.</p>
           <span class="grow"></span>
           <button id="columns-recommended" class="small">Recommended</button>
           <button id="columns-all" class="small">Select all</button>
           <button id="columns-none" class="small">Clear all</button>
         </div>
         <div id="column-groups"></div>
+        <div class="columns-footer">
+          <span id="columns-status" class="hint">Ticked columns show up in the preview below straight away.</span>
+          <span class="grow"></span>
+          <a href="#preview">See preview ↓</a>
+        </div>
       </div>
     </details>
 
@@ -109,6 +114,7 @@
       <div class="preview-head">
         <h2>Preview</h2>
         <span id="preview-count" class="muted"></span>
+        <span id="preview-loading" class="loading hidden"><span class="spinner" aria-hidden="true"></span>Updating preview…</span>
       </div>
       <p class="hint">Shows the columns you've selected, exactly as they'll be exported. Scroll sideways to see them all.</p>
       <div class="table-wrap">
@@ -118,6 +124,7 @@
         </table>
       </div>
       <div id="preview-empty" class="empty hidden">No columns selected.</div>
+      <p id="raw-box" class="hint hidden">Troubleshooting: <a href="#" id="raw-download">download LinkedIn's raw response</a> (the first page of posts, as LinkedIn sent it).</p>
     </section>
   </div>
 

@@ -50,7 +50,7 @@
             <input id="posts-limit-range" class="grow" type="range" min="10" max="1000" step="10" value="50" />
             <input id="posts-limit" type="number" min="1" max="1000" value="50" />
           </div>
-          <div class="hint">Newest first, including their reposts. You get the text, date, post type, media, and reactions (by type), comments and reposts for each post. Impressions are only visible to the post's author, so they're not included for other people. About 20 posts per request.</div>
+          <div class="hint">Newest first. You get the text, date, post type, media, and reactions (by type), comments and reposts for each post. Impressions are only visible to the post's author, so they're not included for other people. About 20 posts per request.</div>
         </div>
 
         <button id="start-posts" class="primary wide" disabled>Export posts</button>
@@ -120,11 +120,6 @@
           <label><input type="radio" name="exportType" value="json" />JSON</label>
         </div>
         <div class="hint">Choose which columns to include on the export's dashboard page.</div>
-      </div>
-
-      <div class="field">
-        <label class="check"><input id="autoDownload" type="checkbox" /><span>Download automatically when an export finishes</span></label>
-        <label class="check"><input id="splitDownload" type="checkbox" /><span>Also download a file for every 1,000 rows (safe for large exports)</span></label>
       </div>
 
       <div class="field">

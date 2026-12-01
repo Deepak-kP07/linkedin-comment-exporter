@@ -179,5 +179,6 @@ export async function fetchProfilePostsPage({ profileUrn, start, paginationToken
     `q=memberShareFeed&moduleKey=${enc('member-shares:phone')}&count=${POSTS_PAGE_SIZE}&start=${start}` +
     `&profileUrn=${enc(profileUrn)}&includeLongTermHistory=true`;
   if (paginationToken) q += `&paginationToken=${enc(paginationToken)}`;
-  return parseProfilePosts(await voyagerGet('/voyager/api/identity/profileUpdatesV2', q, 'json'), owner);
+  const raw = await voyagerGet('/voyager/api/identity/profileUpdatesV2', q, 'json');
+  return { ...parseProfilePosts(raw, owner), raw };
 }

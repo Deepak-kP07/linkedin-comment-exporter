@@ -198,6 +198,7 @@ export const DEFAULT_HIDDEN = [...COLUMN_GROUPS, ...POST_COLUMN_GROUPS].flatMap(
   g.fields.filter((f) => !g.recommended.includes(f))
 );
 
+export const isOwnPost = (p) => p.postType === 'Original' || p.postType === 'Quote repost';
 export const isPostRecords = (records) => records.length > 0 && records[0].recordType === 'post';
 
 /** Saved column choice → hidden column names (null/undefined = recommended set). */
@@ -220,8 +221,8 @@ const personKey = (r) =>
  * Every record gets `personCommentCount` = comments by that person left after filtering.
  */
 export function applyRowOptions(records, { onePerPerson = false, skipAuthor = false, skipReplies = false, skipReposts = false } = {}) {
-  // Posts export: the only row option is leaving out plain reposts
-  if (isPostRecords(records)) return skipReposts ? records.filter((r) => r.postType !== 'Repost') : records;
+  // (skipReposts keeps only their own posts: originals and quote reposts)
+  if (isPostRecords(records)) return skipReposts ? records.filter((r) => isOwnPost(r)) : records;
   const kept = records.filter((r) => !(skipAuthor && r.isAuthor) && !(skipReplies && isReply(r)));
   const byPerson = new Map();
   for (const r of kept) {
@@ -318,7 +319,7 @@ export function toTable(input, { hidden = [], rows: rowOptions } = {}) {
     const row = {
       'Post Url': r.postUrl || '',
       'Post Text': r.postText || '',
-      'Posted At': isoTime(r.postedAt),
+      'Posted At': formatTime(r.postedAt),
       'Public Identifier': publicId,
       'Profile Link': isMember && publicId ? `https://www.linkedin.com/in/${publicId}/` : r.profileUrl,
       'Profile ID': r.profileId,
@@ -340,7 +341,7 @@ export function toTable(input, { hidden = [], rows: rowOptions } = {}) {
       'Is Reply': yesNo(isReply(r)),
       'Is Author': yesNo(r.isAuthor),
       'Is Pinned': yesNo(r.pinned),
-      'Comment Time': r.createdAt ? new Date(r.createdAt).toISOString() : '',
+      'Comment Time': formatTime(r.createdAt),
     };
 
     if (withProfile) {
@@ -439,7 +440,15 @@ function pickColumns(all, data, hidden) {
   return { fields, data: data.map((row) => Object.fromEntries(fields.map((f) => [f, row[f]]))) };
 }
 
-const isoTime = (ms) => (ms ? new Date(ms).toISOString() : '');
+const pad = (n) => String(n).padStart(2, '0');
+
+/** "2026-11-28 09:45" in the browser's time zone (Excel and Sheets read it as a date and time). */
+export function formatTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 const REACTION_KEYS = {
   Likes: 'LIKE',
@@ -454,7 +463,7 @@ const REACTION_KEYS = {
 function postRow(p) {
   const row = {
     'Post Url': p.postUrl,
-    'Posted At': isoTime(p.postedAt),
+    'Posted At': formatTime(p.postedAt),
     'Post Text': p.text,
     Hashtags: p.hashtags,
     Mentions: p.mentions,
@@ -483,16 +492,15 @@ function postRow(p) {
 }
 
 /** File name (without extension) for a job's download. */
-export function exportFileBase(meta, count, part) {
-  const partLabel = part ? `part${part}_` : '';
+export function exportFileBase(meta, count) {
   if (meta.type === 'posts') {
     const who = meta.author?.publicIdentifier || meta.profile?.publicIdentifier || meta.profile?.profileId || meta.id;
-    return `LI_POSTS_${who}_${partLabel}${count}`;
+    return `LI_POSTS_${who}_${count}`;
   }
   if (meta.fromPosts) {
-    return `LI_COMMENTS_${meta.fromPosts.who || meta.id}_${meta.sources?.length || 0}posts_${partLabel}${count}`;
+    return `LI_COMMENTS_${meta.fromPosts.who || meta.id}_${meta.sources?.length || 0}posts_${count}`;
   }
-  return `LI_COMMENTS_${meta.post?.id || meta.id}_${partLabel}${count}`;
+  return `LI_COMMENTS_${meta.post?.id || meta.id}_${count}`;
 }
 
 function csvCell(v) {

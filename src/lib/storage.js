@@ -37,6 +37,16 @@ export async function saveEmailFinder(patch) {
 // ---------- history ----------
 
 const rowsKey = (id) => `rows:${id}`;
+const rawKey = (id) => `raw:${id}`; // first raw LinkedIn response of a posts export, for troubleshooting
+
+export async function saveRaw(id, json) {
+  await local.set({ [rawKey(id)]: json });
+}
+
+export async function getRaw(id) {
+  const key = rawKey(id);
+  return (await local.get(key))[key] || null;
+}
 
 export async function listJobs() {
   const { jobs } = await local.get('jobs');
@@ -60,7 +70,7 @@ export async function createJob(meta) {
   jobs.unshift(job);
   const removed = jobs.splice(HISTORY_LIMIT);
   await local.set({ jobs, [rowsKey(job.id)]: [] });
-  if (removed.length) await local.remove(removed.map((j) => rowsKey(j.id)));
+  if (removed.length) await local.remove(removed.flatMap((j) => [rowsKey(j.id), rawKey(j.id)]));
   return job;
 }
 
@@ -89,10 +99,10 @@ export async function saveProgress(id, rows, patch = {}) {
 export async function deleteJob(id) {
   const jobs = (await listJobs()).filter((j) => j.id !== id);
   await local.set({ jobs });
-  await local.remove(rowsKey(id));
+  await local.remove([rowsKey(id), rawKey(id)]);
 }
 
 export async function clearJobs() {
   const jobs = await listJobs();
-  await local.remove(['jobs', ...jobs.map((j) => rowsKey(j.id))]);
+  await local.remove(['jobs', ...jobs.flatMap((j) => [rowsKey(j.id), rawKey(j.id)])]);
 }

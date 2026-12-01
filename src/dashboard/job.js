@@ -9,7 +9,7 @@
 //
 // Every request is followed by a random delay; progress is saved so jobs can resume.
 
-import { PAGE_SIZE, POSTS_PAGE_SIZE, SPLIT_EVERY } from '../lib/constants.js';
+import { PAGE_SIZE, POSTS_PAGE_SIZE } from '../lib/constants.js';
 import {
   resolveSocialDetailUrn,
   fetchCommentsPage,
@@ -22,7 +22,7 @@ import {
 } from '../lib/linkedin.js';
 import { findEmail, EmailFinderError } from '../lib/emailFinder.js';
 import { domainFromUrl } from '../lib/parse.js';
-import { getSettings, getEmailFinder, getRows, saveProgress } from '../lib/storage.js';
+import { getSettings, getEmailFinder, getRows, saveProgress, saveRaw } from '../lib/storage.js';
 import { randomInt, sleep } from '../lib/utils.js';
 
 export const STATUS = {
@@ -118,17 +118,6 @@ class BaseJob extends EventTarget {
     this.emit('finished');
   }
 
-  checkChunks() {
-    const ready = this.readyRows.length;
-    const done = this.meta.chunksDone || 0;
-    if (Math.floor(ready / SPLIT_EVERY) > done) {
-      const from = done * SPLIT_EVERY;
-      this.meta.chunksDone = done + 1;
-      this.emit('chunk', { part: done + 1, rows: this.readyRows.slice(from, from + SPLIT_EVERY) });
-      this.persist();
-    }
-  }
-
   // ---------- plumbing ----------
 
   setStatus(s) {
@@ -147,7 +136,7 @@ class BaseJob extends EventTarget {
 
   /** Job fields saved alongside the rows. */
   progress() {
-    return { finished: !!this.meta.finished, chunksDone: this.meta.chunksDone || 0 };
+    return { finished: !!this.meta.finished };
   }
 
   /** Debounced save (immediate when `now`). */
@@ -215,7 +204,6 @@ export class ExportJob extends BaseJob {
       const pending = this.needsEnrichment && this.rows.find((r) => !r.enriched);
       if (pending) {
         await this.enrich(pending, settings);
-        this.checkChunks();
         const extra = this.meta.withEmail ? (await getEmailFinder()).delaySeconds * 1000 : 0;
         if (!(await this.wait(settings, signal, extra))) return;
         continue;
@@ -234,7 +222,6 @@ export class ExportJob extends BaseJob {
       }
 
       await this.fetchNextPage(source, settings);
-      this.checkChunks();
       if (!this.currentSource && !(this.needsEnrichment && this.rows.some((r) => !r.enriched))) {
         this.finish();
         return;
@@ -416,13 +403,17 @@ export class PostsJob extends BaseJob {
     this.setMessage('Loading posts…');
     const a = this.meta.author;
     const start = this.meta.start || 0;
-    const { posts, paginationToken, count } = await fetchProfilePostsPage({
+    const { posts, paginationToken, count, raw } = await fetchProfilePostsPage({
       profileUrn: a.profileUrn,
       start,
       paginationToken: this.meta.paginationToken || '',
       owner: { publicIdentifier: a.publicIdentifier, name: a.name, headline: a.headline, url: a.url },
     });
     this.actions++;
+    if (!this.meta.rawSaved) {
+      await saveRaw(this.meta.id, raw).catch((e) => console.error('raw save failed', e));
+      this.meta.rawSaved = true;
+    }
     this.meta.start = start + count;
     this.meta.paginationToken = paginationToken;
 
@@ -435,7 +426,6 @@ export class PostsJob extends BaseJob {
     }
     // No token on a short page = last page (a full page without a token is retried with `start`)
     if (count === 0 || added === 0 || (!paginationToken && count < POSTS_PAGE_SIZE)) this.meta.reachedEnd = true;
-    this.checkChunks();
     this.persist();
     this.emit('update');
   }
@@ -451,6 +441,7 @@ export class PostsJob extends BaseJob {
       start: this.meta.start || 0,
       paginationToken: this.meta.paginationToken || '',
       reachedEnd: !!this.meta.reachedEnd,
+      rawSaved: !!this.meta.rawSaved,
     };
   }
 }

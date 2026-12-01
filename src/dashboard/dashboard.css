@@ -55,6 +55,18 @@ summary:hover .summary-hint { color: var(--brand); }
 
 /* Preview: every selected column, scroll sideways; header and first column stay put */
 .preview-head { display: flex; align-items: baseline; gap: 8px; }
+.loading { display: inline-flex; align-items: center; gap: 6px; color: var(--brand); font-size: 12px; }
+.spinner {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid var(--brand-soft); border-top-color: var(--brand);
+  animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+/* Newly ticked column: briefly highlighted in the preview */
+th.flash, td.flash { animation: flash 2.4s ease-out; }
+@keyframes flash { 0%, 40% { background: var(--brand-soft); } 100% { background: var(--bg); } }
+th.flash { color: var(--brand); }
+.columns-footer { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .preview-head h2 { margin: 0; }
 .table-wrap {
   overflow: auto; max-height: 70vh; margin-top: 10px;

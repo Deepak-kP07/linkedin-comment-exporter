@@ -1,8 +1,9 @@
 import { jobRunner, STATUS } from './job.js';
-import { getJob, getSettings, saveSettings, getEmailFinder, createJob } from '../lib/storage.js';
+import { getJob, getSettings, saveSettings, getEmailFinder, createJob, getRaw } from '../lib/storage.js';
 import { isLoggedIn } from '../lib/linkedin.js';
 import {
   downloadRecords,
+  saveBlob,
   availableGroups,
   resolveHidden,
   toTable,
@@ -11,7 +12,7 @@ import {
   DEFAULT_HIDDEN,
 } from '../lib/export.js';
 import { el, newId } from '../lib/utils.js';
-import { SPLIT_EVERY, MAX_EXPORT } from '../lib/constants.js';
+import { MAX_EXPORT } from '../lib/constants.js';
 import { parsePostInput } from '../lib/postUrl.js';
 
 const $ = (id) => document.getElementById(id);
@@ -66,7 +67,21 @@ async function main() {
     render(job);
     renderPreview(job);
   };
-  setupColumnPicker(meta, resolveHidden(settings.columnPrefs), refresh);
+  // After a column change: brief "Updating preview…", then scroll to the first newly ticked column
+  let previewTimer;
+  const refreshColumns = (added = []) => {
+    $('preview-loading').classList.remove('hidden');
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      render(job);
+      renderPreview(job, added);
+      $('preview-loading').classList.add('hidden');
+      $('columns-status').textContent = added.length
+        ? `Added to the preview: ${added.slice(0, 3).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}.`
+        : 'Preview updated.';
+    }, 250);
+  };
+  setupColumnPicker(meta, resolveHidden(settings.columnPrefs), refreshColumns);
   rowPrefs = { ...settings.rowPrefs };
   for (const key of ROW_OPTIONS) {
     const box = $(`opt-${key}`);
@@ -79,12 +94,12 @@ async function main() {
     });
   }
 
-  const download = (rows, part) => {
+  const download = (rows) => {
     if (!rows.length) return;
     try {
       const count = applyRowOptions(rows, rowPrefs).length;
       if (!count) return alert('No rows left to download with the current row options.');
-      downloadRecords(rows, exportFileBase(job.meta, count, part), $('format').value, {
+      downloadRecords(rows, exportFileBase(job.meta, count), $('format').value, {
         hidden: [...hiddenColumns],
         rows: rowPrefs,
       });
@@ -101,20 +116,16 @@ async function main() {
   });
 
   job.addEventListener('update', () => render(job));
-  if (isPosts) await setupFromPosts(job);
-  job.addEventListener('finished', async () => {
-    const s = await getSettings();
-    if (s.autoDownload && job.readyRows.length) {
-      // With split download on, only the leftover rows after the last full chunk remain
-      const rows = s.splitDownload ? job.readyRows.slice((job.meta.chunksDone || 0) * SPLIT_EVERY) : job.readyRows;
-      if (s.splitDownload && job.meta.chunksDone) download(rows, job.meta.chunksDone + 1);
-      else download(rows);
-    }
-  });
-  job.addEventListener('chunk', async ({ detail }) => {
-    const s = await getSettings();
-    if (s.autoDownload && s.splitDownload) download(detail.rows, detail.part);
-  });
+  if (isPosts) {
+    await setupFromPosts(job);
+    $('raw-download').addEventListener('click', async (e) => {
+      e.preventDefault();
+      const raw = await getRaw(job.meta.id);
+      if (!raw) return alert('No raw response saved for this export yet.');
+      const who = job.meta.author?.publicIdentifier || job.meta.id;
+      saveBlob(JSON.stringify(raw, null, 2), `LI_POSTS_raw_${who}.json`, 'application/json');
+    });
+  }
 
   window.addEventListener('beforeunload', (e) => {
     if (job.status === STATUS.RUNNING) {
@@ -178,7 +189,10 @@ function render(job) {
   $('download').disabled = rowCount === 0 || cols === 0;
   $('download').textContent = `Download ${rowCount.toLocaleString()} rows · ${cols} columns`;
   document.title = `${status === STATUS.FINISHED ? '✓' : `${Math.round(pct)}%`} Exporting ${job.meta.type === 'posts' ? 'posts' : 'comments'}`;
-  if (job.meta.type === 'posts') renderFromPosts(job);
+  if (job.meta.type === 'posts') {
+    renderFromPosts(job);
+    $('raw-box').classList.toggle('hidden', !job.meta.rawSaved);
+  }
 
   // Preview table (only re-render when something changed)
   const sig = job.rows.length * 1000 + ready.length;
@@ -189,10 +203,11 @@ function render(job) {
 }
 
 /** Latest rows with every selected column, built the same way as the export. */
-function renderPreview(job) {
+function renderPreview(job, focus = []) {
   // Row options first (over all rows, so merging sees every comment), then the latest N
   const filtered = applyRowOptions(job.rows, rowPrefs);
-  const latest = filtered.slice(-PREVIEW_ROWS).reverse();
+  // Comments arrive oldest page first, so show the newest at the top; posts already arrive newest first
+  const latest = job.meta.type === 'posts' ? filtered.slice(0, PREVIEW_ROWS) : filtered.slice(-PREVIEW_ROWS).reverse();
   const { fields, data } = toTable(latest, { hidden: [...hiddenColumns] });
   const noColumns = fields.length === 0;
   $('preview-empty').classList.toggle('hidden', !noColumns);
@@ -200,16 +215,27 @@ function renderPreview(job) {
     ? `latest ${latest.length} of ${filtered.length.toLocaleString()} rows · ${fields.length} columns`
     : '';
 
-  $('preview-head-row').replaceChildren(...fields.map((f) => el('th', {}, f)));
+  const flash = new Set(focus);
+  const flashClass = (f) => (flash.has(f) ? 'flash' : null);
+  $('preview-head-row').replaceChildren(...fields.map((f) => el('th', { class: flashClass(f) }, f)));
   $('rows').replaceChildren(
     ...(noColumns ? [] : data).map((row, i) =>
       el(
         'tr',
         { class: latest[i].enriched === false ? 'pending' : null },
-        fields.map((f) => el('td', {}, cell(row[f])))
+        fields.map((f) => el('td', { class: flashClass(f) }, cell(row[f])))
       )
     )
   );
+
+  // Scroll the table sideways so the first newly ticked column is in view
+  const i = fields.findIndex((f) => flash.has(f));
+  if (i >= 0) {
+    const wrap = document.querySelector('.table-wrap');
+    const th = $('preview-head-row').children[i];
+    const sticky = $('preview-head-row').children[0]?.offsetWidth || 0;
+    wrap.scrollTo({ left: Math.max(0, th.offsetLeft - sticky - 24), behavior: 'smooth' });
+  }
 }
 
 function cell(value) {
@@ -239,11 +265,12 @@ function setupColumnPicker(meta, savedHidden, onChange) {
     }
     $('columns-count').textContent = `${selectedCount()} of ${pickerFields.length} selected`;
   };
-  const changed = () => {
+  const changed = (before) => {
     sync();
     // Keep names from other jobs' groups too, so they aren't reset
     saveSettings({ columnPrefs: { hidden: [...hiddenColumns] } }).catch((e) => console.error(e));
-    onChange();
+    // Columns that were just switched on, in table order
+    onChange(before ? pickerFields.filter((f) => before.has(f) && !hiddenColumns.has(f)) : []);
   };
   const setFields = (fields, on) =>
     fields.forEach((f) => (on ? hiddenColumns.delete(f) : hiddenColumns.add(f)));
@@ -253,7 +280,11 @@ function setupColumnPicker(meta, savedHidden, onChange) {
       const count = el('span', { class: 'muted' });
       const groupBox = el('input', {
         type: 'checkbox',
-        onchange: (e) => (setFields(g.fields, e.target.checked), changed()),
+        onchange: (e) => {
+          const before = new Set(hiddenColumns);
+          setFields(g.fields, e.target.checked);
+          changed(before);
+        },
       });
       groupBoxes.push({ box: groupBox, fields: g.fields, count });
       return el(
@@ -266,7 +297,11 @@ function setupColumnPicker(meta, savedHidden, onChange) {
           g.fields.map((f) => {
             const box = el('input', {
               type: 'checkbox',
-              onchange: (e) => (setFields([f], e.target.checked), changed()),
+              onchange: (e) => {
+                const before = new Set(hiddenColumns);
+                setFields([f], e.target.checked);
+                changed(before);
+              },
             });
             fieldBoxes.set(f, box);
             return el('label', { class: 'check' }, box, el('span', {}, f));
@@ -276,11 +311,16 @@ function setupColumnPicker(meta, savedHidden, onChange) {
     })
   );
   $('columns-recommended').onclick = () => {
+    const before = new Set(hiddenColumns);
     setFields(pickerFields, true);
     setFields(DEFAULT_HIDDEN, false);
-    changed();
+    changed(before);
   };
-  $('columns-all').onclick = () => (setFields(pickerFields, true), changed());
+  $('columns-all').onclick = () => {
+    const before = new Set(hiddenColumns);
+    setFields(pickerFields, true);
+    changed(before);
+  };
   $('columns-none').onclick = () => (setFields(pickerFields, false), changed());
   $('columns').classList.remove('hidden');
   sync();

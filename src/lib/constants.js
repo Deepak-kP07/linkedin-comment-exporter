@@ -12,7 +12,6 @@ export const DEFAULT_PROFILE_DECORATION =
 export const PAGE_SIZE = 10; // comments per request (same as linkedin.com)
 export const POSTS_PAGE_SIZE = 20; // profile posts per request
 export const MAX_POSTS = 1000;
-export const SPLIT_EVERY = 1000; // rows per file when "split download" is on
 export const HISTORY_LIMIT = 100; // keep at most this many export jobs
 export const MAX_EXPORT = 50000;
 
@@ -23,8 +22,6 @@ export const SORT = {
 
 export const DEFAULT_SETTINGS = {
   exportType: 'csv', // csv | excel | json
-  autoDownload: true, // download automatically when a job finishes
-  splitDownload: false, // also download every SPLIT_EVERY rows
   delayMin: 5, // seconds between LinkedIn requests (random in range)
   delayMax: 12,
   pauseEvery: 20, // take a long break after this many requests...
@@ -32,7 +29,7 @@ export const DEFAULT_SETTINGS = {
   commentsQueryId: DEFAULT_COMMENTS_QUERY_ID,
   profileDecoration: DEFAULT_PROFILE_DECORATION,
   columnPrefs: null, // null = recommended columns; else { hidden: [column names] }
-  rowPrefs: { onePerPerson: true, skipAuthor: false, skipReplies: false, skipReposts: false },
+  rowPrefs: { onePerPerson: true, skipAuthor: false, skipReplies: false, skipReposts: true },
 };
 
 export const DEFAULT_EMAIL_FINDER = {
