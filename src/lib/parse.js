@@ -209,6 +209,7 @@ export function parseProfile(json) {
 
   return {
     publicIdentifier: p.publicIdentifier || '',
+    profileUrn: p.entityUrn || '',
     firstName: p.firstName || '',
     lastName: p.lastName || '',
     headline: p.headline || '',
@@ -320,5 +321,234 @@ export function domainFromUrl(u) {
     return host.replace(/^www\./, '');
   } catch {
     return '';
+  }
+}
+
+// ---------- profile posts (identity/profileUpdatesV2) ----------
+
+/**
+ * Turn a normalized response (`data` + `included`, entities linked by "*key" URNs)
+ * into a plain nested object, so one parser handles both response shapes.
+ * Plain (non-normalized) responses are returned unchanged.
+ */
+export function denormalize(json) {
+  const included = Array.isArray(json?.included) ? json.included : null;
+  if (!included) return json;
+  const byUrn = new Map(included.map((e) => [e.entityUrn, e]));
+  const resolve = (v, depth) => {
+    if (v == null || typeof v !== 'object' || depth > 14) return v;
+    if (Array.isArray(v)) return v.map((x) => resolve(x, depth + 1));
+    const out = {};
+    for (const [k, val] of Object.entries(v)) {
+      if (k.startsWith('*')) {
+        const key = k.slice(1);
+        out[key] = Array.isArray(val)
+          ? val.map((u) => resolve(byUrn.get(u), depth + 1)).filter(Boolean)
+          : resolve(byUrn.get(val), depth + 1);
+      } else {
+        out[k] = resolve(val, depth + 1);
+      }
+    }
+    return out;
+  };
+  return resolve(json.data || {}, 0);
+}
+
+/** LinkedIn post ids carry their creation time: the top 41 bits are epoch milliseconds. */
+export function postedAtFromId(id) {
+  try {
+    if (!/^\d{15,}$/.test(String(id))) return null;
+    const ms = Number(BigInt(id) >> 22n);
+    return ms > 1.1e12 && ms < 4.1e12 ? ms : null; // sanity: 2004 … 2100
+  } catch {
+    return null;
+  }
+}
+
+// LinkedIn's internal reaction names → the names people see
+export const REACTION_TYPES = {
+  LIKE: 'Likes',
+  PRAISE: 'Celebrates',
+  APPRECIATION: 'Supports',
+  EMPATHY: 'Loves',
+  INTEREST: 'Insightfuls',
+  ENTERTAINMENT: 'Funnies',
+};
+
+const MEDIA_TYPES = {
+  ImageComponent: 'Image',
+  LinkedInVideoComponent: 'Video',
+  ExternalVideoComponent: 'Video',
+  DocumentComponent: 'Document',
+  ArticleComponent: 'Article / link',
+  PollComponent: 'Poll',
+  EventComponent: 'Event',
+  CelebrationComponent: 'Celebration',
+  EntityComponent: 'Link',
+  JobComponent: 'Job',
+  CarouselComponent: 'Carousel',
+};
+
+const POST_URN_RE = /urn:li:(activity|ugcPost|share):(\d+)/;
+const text = (t) => (typeof t === 'string' ? t : t?.text || '');
+const cleanLink = (u) => (u ? String(u).split('?')[0] : '');
+const publicIdFromLink = (u) => (String(u || '').match(/linkedin\.com\/in\/([^/?#]+)/) || [])[1] || '';
+
+/** The single "com.linkedin.voyager.feed.render.XComponent" entry of a content union. */
+function contentEntry(content) {
+  if (!content || typeof content !== 'object') return null;
+  const key = Object.keys(content).find((k) => /Component$/.test(k));
+  if (!key) return null;
+  return { name: key.split('.').pop(), value: content[key] || {} };
+}
+
+function parseMedia(content) {
+  const entry = contentEntry(content);
+  if (!entry) return { mediaType: '', mediaUrl: '', linkUrl: '', linkTitle: '' };
+  const v = entry.value;
+  const mediaType =
+    MEDIA_TYPES[entry.name] || entry.name.replace(/Component$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
+  let mediaUrl = '';
+  if (entry.name === 'ImageComponent') {
+    mediaUrl = (v.images || [])
+      .map((img) => {
+        const attr = (img.attributes || [])[0] || {};
+        return bestImageUrl(attr.vectorImage || attr.detailData?.vectorImage || attr.detailDataUnion?.vectorImage);
+      })
+      .filter(Boolean)
+      .join('\n');
+  } else if (entry.name === 'LinkedInVideoComponent') {
+    mediaUrl = bestImageUrl(v.videoPlayMetadata?.thumbnail);
+  } else if (entry.name === 'DocumentComponent') {
+    mediaUrl = v.document?.transcribedDocumentUrl || v.document?.manifestUrl || '';
+  }
+  const linkUrl = cleanLink(v.navigationContext?.actionTarget || v.url || '');
+  const linkTitle = text(v.title) || text(v.document?.title) || text(v.question) || text(v.headline);
+  return { mediaType, mediaUrl, linkUrl, linkTitle };
+}
+
+/** "@Jane Doe, @Acme" from the commentary's mention attributes. */
+function mentionsOf(commentary) {
+  const full = text(commentary?.text);
+  const attrs = [...(commentary?.text?.attributes || []), ...(commentary?.text?.attributesV2 || [])];
+  const names = [];
+  for (const a of attrs) {
+    const kind = a.type || Object.keys(a.detailData || a.detailDataUnion || {})[0] || '';
+    if (!/PROFILE_MENTION|COMPANY_NAME|profileMention|companyName|SCHOOL_NAME/i.test(kind)) continue;
+    if (typeof a.start !== 'number' || !a.length) continue;
+    const name = full.slice(a.start, a.start + a.length).trim();
+    if (name) names.push(name);
+  }
+  return [...new Set(names)].join(', ');
+}
+
+/**
+ * Parse a page of identity/profileUpdatesV2 (either response shape).
+ * @param {object} owner the profile being exported: {publicIdentifier, name, headline, url}
+ * @returns {{posts: object[], paginationToken: string, count: number}}
+ *   `count` = updates in the response (posts may be fewer if some couldn't be parsed)
+ */
+export function parseProfilePosts(json, owner = {}) {
+  const root = denormalize(json) || {};
+  const elements = Array.isArray(root.elements) ? root.elements : [];
+  if (!Array.isArray(root.elements) && !root.metadata && !root.paging) {
+    const err = new Error('LinkedIn returned no post data for this profile.');
+    err.code = 'NO_POST_DATA';
+    throw err;
+  }
+  return {
+    posts: elements.map((u) => parsePostUpdate(u, owner)).filter(Boolean),
+    paginationToken: root.metadata?.paginationToken || '',
+    count: elements.length,
+  };
+}
+
+export function parsePostUpdate(u, owner = {}) {
+  if (!u || typeof u !== 'object') return null;
+  const urnSource = u.updateMetadata?.urn || u.updateMetadata?.backendUrn || u.entityUrn || u.urn || '';
+  const m = String(urnSource).match(POST_URN_RE);
+  if (!m) return null;
+  const [urn, kind, postId] = m;
+
+  const actor = u.actor || {};
+  const actorLink = cleanLink(actor.navigationContext?.actionTarget || '');
+  const actorPublicId = publicIdFromLink(actorLink);
+  const reshared = u.resharedUpdate || null;
+  const ownText = text(u.commentary?.text);
+  const header = text(u.header?.text);
+
+  // Plain repost: LinkedIn shows the original post with a "… reposted this" header, so the
+  // actor is the original author. Quote repost: the person's own post wrapping resharedUpdate.
+  const ownerId = owner.publicIdentifier ? owner.publicIdentifier.toLowerCase() : '';
+  const actorIsSomeoneElse = !!(ownerId && actorPublicId && decodeSafe(actorPublicId).toLowerCase() !== decodeSafe(ownerId));
+  let postType = 'Original';
+  let originalAuthor = '';
+  let originalAuthorUrl = '';
+  let originalPostUrl = '';
+  if (reshared) {
+    postType = 'Quote repost';
+    originalAuthor = text(reshared.actor?.name);
+    originalAuthorUrl = cleanLink(reshared.actor?.navigationContext?.actionTarget || '');
+    const rm = String(reshared.updateMetadata?.urn || reshared.entityUrn || '').match(POST_URN_RE);
+    if (rm) originalPostUrl = `https://www.linkedin.com/feed/update/${rm[0]}/`;
+  } else if (/repost|reshare/i.test(header) || actorIsSomeoneElse) {
+    postType = 'Repost';
+    originalAuthor = text(actor.name);
+    originalAuthorUrl = actorLink;
+    originalPostUrl = `https://www.linkedin.com/feed/update/${urn}/`;
+  }
+
+  const body = ownText || (reshared ? text(reshared.commentary?.text) : '');
+  const media = parseMedia(u.content || reshared?.content);
+
+  const social = u.socialDetail || (postType === 'Repost' ? null : reshared?.socialDetail) || {};
+  const counts = social.totalSocialActivityCounts || {};
+  const reactionCounts = {};
+  for (const r of counts.reactionTypeCounts || []) {
+    if (r?.reactionType) reactionCounts[r.reactionType] = (reactionCounts[r.reactionType] || 0) + (r.count || 0);
+  }
+  const reactionSum = Object.values(reactionCounts).reduce((a, b) => a + b, 0);
+  const reactions = reactionSum || counts.numLikes || 0;
+  const comments = counts.numComments || 0;
+  const reposts = counts.numShares || 0;
+
+  const socialDetailUrn =
+    social.dashEntityUrn ||
+    `urn:li:fsd_socialDetail:(urn:li:${kind === 'ugcPost' ? 'ugcPost' : 'activity'}:${postId},urn:li:${kind === 'ugcPost' ? 'ugcPost' : 'activity'}:${postId},urn:li:highlightedReply:-)`;
+
+  return {
+    recordType: 'post',
+    id: urn,
+    postId,
+    kind,
+    postUrl: `https://www.linkedin.com/feed/update/${urn}/`,
+    shareUrl: cleanLink(u.socialContent?.shareUrl || ''),
+    postedAt: postedAtFromId(postId),
+    text: body,
+    hashtags: [...new Set(body.match(/#[\p{L}\p{N}_]+/gu) || [])].join(' '),
+    mentions: mentionsOf(u.commentary || (reshared && !ownText ? reshared.commentary : null)),
+    postType,
+    originalAuthor,
+    originalAuthorUrl,
+    originalPostUrl,
+    ...media,
+    reactions,
+    reactionCounts,
+    comments,
+    reposts,
+    videoViews: counts.numViews ?? '',
+    impressions: counts.numImpressions ?? '',
+    authorName: owner.name || (postType === 'Original' ? text(actor.name) : ''),
+    authorHeadline: owner.headline || (postType === 'Original' ? text(actor.description) : ''),
+    authorUrl: owner.url || (postType === 'Original' ? actorLink : ''),
+    socialDetailUrn,
+  };
+}
+
+function decodeSafe(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
   }
 }

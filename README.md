@@ -1,6 +1,6 @@
 # LinkedIn Comment Exporter
 
-A Chrome extension (Manifest V3) that exports everyone who commented on a LinkedIn post, along with their comments, to **CSV, Excel or JSON**. It can also add each commenter's **profile details** (current company, full work experience, education, skills, languages, location), their **contact info** (email, phone, websites, where LinkedIn shows it to you), and look up their **work email** through Hunter.io with your own API key.
+A Chrome extension (Manifest V3) that exports everyone who commented on a LinkedIn post, along with their comments, to **CSV, Excel or JSON**. It can also export **a person's posts** with their reactions, comments and reposts, and then the comments on all of those posts in one file. It can also add each commenter's **profile details** (current company, full work experience, education, skills, languages, location), their **contact info** (email, phone, websites, where LinkedIn shows it to you), and look up their **work email** through Hunter.io with your own API key.
 
 It's plain JavaScript with no build step and no backend: everything runs in your browser using your own LinkedIn login.
 
@@ -33,6 +33,23 @@ It's plain JavaScript with no build step and no backend: everything runs in your
 6. Click **Download**, or turn on auto-download in **Settings**.
 
 Unfinished exports can be resumed from the **History** tab, which keeps the last 100 exports.
+
+### Export a person's posts
+
+1. Open the person's profile (`linkedin.com/in/...`) and click the extension icon. The popup switches to **Posts by a person** and fills in the profile link. You can also switch at the top of the Export tab and paste a link.
+2. Choose **Max posts to export** (newest first) and click **Export posts**. LinkedIn returns about 20 posts per request, so 100 posts takes about 5 requests plus your delay settings.
+3. On the export page, **Leave out plain reposts** removes posts they only reposted. Quote reposts, where they added their own text, are kept.
+4. To get the people who engaged, use **Export comments from these posts** on the same page once the posts export has finished or is paused. Choose the sort order, the maximum comments **per post**, and optionally profile details, contact info and work emails. A new export collects the comments on each post one after another into one file, with **Post Url**, **Post Text** and **Posted At** columns showing which post each comment was on. Posts without comments are skipped. **One row per person** then combines everyone's comments across all the posts.
+
+Each post row has:
+- **Post:** Post Url, Posted At, Post Text, Hashtags, Mentions, Post ID, Share Url
+- **Type & media:** Post Type (Original / Quote repost / Repost), Media Type (Text, Image, Video, Document, Article / link, Poll, …), Media Url, Link Url, Link Title, Original Author, Original Author Link, Original Post Url
+- **Engagement:** Total Engagement (reactions + comments + reposts), Reactions, Comments, Reposts, reactions by type (Likes, Celebrates, Supports, Loves, Insightfuls, Funnies), Video Views, Impressions
+- **Author:** Author Name, Author Headline, Author Profile Link
+
+**Reach and impressions aren't public.** LinkedIn shows them only to the post's author, so **Impressions** (and usually **Video Views**) stay empty for other people's posts. For a plain repost, the numbers are the original post's. **Posted At** comes from the post's ID, which contains its creation time. For a plain repost that may be the original post's time. Company pages aren't supported yet.
+
+Accepted profile links: `https://www.linkedin.com/in/<name>/` (any sub-page, such as `/recent-activity/all/`, works too) and `https://www.linkedin.com/in/ACoAA…` internal ids.
 
 Accepted links:
 - `https://www.linkedin.com/posts/<author>_<words>-activity-<id>-<hash>/`
@@ -78,6 +95,8 @@ popup (src/popup)            dashboard tab (src/dashboard)
 ```
 
 - `src/lib/linkedin.js` calls LinkedIn's internal "voyager" API with your session cookies. The CSRF token is your `JSESSIONID` cookie.
+  - For a posts export, the profile is looked up with `identity/dash/profiles` to get its internal URN, then its posts come from `identity/profileUpdatesV2` (`q=memberShareFeed`), 20 per page, following LinkedIn's `paginationToken`.
+  - A comments export made from a posts export reuses each post's socialDetail URN from the posts export, so it skips the "find post" step.
   - The post's socialDetail URN is found from `feed/updatesV2`, then from the post's HTML if that fails, and is built from the id as a last resort.
   - Comments come from `voyager/api/graphql` (`voyagerSocialDashComments`).
   - Profiles come from `identity/dash/profiles`, contact info from `identity/profiles/<id>/profileContactInfo`, and company websites from `organization/companies`.
@@ -85,6 +104,8 @@ popup (src/popup)            dashboard tab (src/dashboard)
 - `src/lib/export.js` maps records to columns and writes CSV, JSON or XLSX (via the vendored SheetJS file in `vendor/`). CSV cells are protected against formula injection.
 - `src/lib/storage.js` holds settings, the email finder config, and history in `chrome.storage.local`.
 - `src/lib/emailFinder.js` is the Hunter.io client.
+
+`src/dashboard/job.js` has two job types: comments (`ExportJob`, one or many posts in `meta.sources`) and posts (`PostsJob`). `src/lib/profileUrl.js` parses profile links.
 
 Errors on a single row, such as a profile that won't load, are recorded in that row and the export continues. Rate limits (429), blocks (403/999), a logged-out session, or Hunter credit or key problems **pause** the export so you can resume it later.
 
@@ -96,9 +117,11 @@ npm test
 
 The tests run the real modules in Node against a mocked `chrome` API and mocked LinkedIn/Hunter responses. They cover:
 - link, response, profile and contact-info parsing
-- CSV output
+- profile-link parsing, and posts parsing in both of LinkedIn's response shapes (originals, plain and quote reposts, media, reaction types)
+- CSV output and the posts columns
 - history storage
-- two full export jobs, one with profile, contact-info and email enrichment
+- two full comment export jobs, one with profile, contact-info and email enrichment
+- a full posts export across several pages, and a comments export across several posts
 
 ## Troubleshooting
 
@@ -108,6 +131,7 @@ The tests run the real modules in Node against a mocked `chrome` API and mocked 
   3. Copy the `queryId=` value into **Settings → Advanced → Comments query ID**.
 - **Profile Error column filled**: some profiles are private or out of network, or the profile decoration ID is outdated. You can update it in the same place.
 - **429 / 999 errors**: LinkedIn is rate-limiting you. Wait, increase the delays, then **Resume**.
+- **"LinkedIn returned no post data for this profile"** or a posts export that stops after one page: LinkedIn may have changed its profile feed. Open the profile's **Activity → Posts** on linkedin.com with DevTools → Network open, filter for `profileUpdatesV2` (or `ProfileUpdates`), and open an issue with that request's URL and response.
 
 ## Notes
 

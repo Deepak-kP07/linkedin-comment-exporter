@@ -28,6 +28,38 @@
       </div>
 
       <div class="field">
+        <div class="segmented mode-switch" role="radiogroup" aria-label="What to export">
+          <label><input type="radio" name="mode" value="comments" checked />Comments on a post</label>
+          <label><input type="radio" name="mode" value="posts" />Posts by a person</label>
+        </div>
+      </div>
+
+      <!-- POSTS MODE -->
+      <div id="posts-fields" class="hidden">
+        <div class="field">
+          <h2>Profile link</h2>
+          <input id="profile-url" type="text" spellcheck="false"
+            placeholder="https://www.linkedin.com/in/..." />
+          <div id="profile-error" class="hint error-text hidden"></div>
+          <div class="hint">Open someone's profile before clicking the extension and the link is filled in for you.</div>
+        </div>
+
+        <div class="field">
+          <h2>Max posts to export</h2>
+          <div class="row">
+            <input id="posts-limit-range" class="grow" type="range" min="10" max="1000" step="10" value="50" />
+            <input id="posts-limit" type="number" min="1" max="1000" value="50" />
+          </div>
+          <div class="hint">Newest first, including their reposts. You get the text, date, post type, media, and reactions (by type), comments and reposts for each post. Impressions are only visible to the post's author, so they're not included for other people. About 20 posts per request.</div>
+        </div>
+
+        <button id="start-posts" class="primary wide" disabled>Export posts</button>
+        <div class="hint">When it's done, the export page has a button to export the comments from these posts too.</div>
+      </div>
+
+      <!-- COMMENTS MODE -->
+      <div id="comments-fields">
+      <div class="field">
         <h2>Post link</h2>
         <input id="post-url" type="text" spellcheck="false"
           placeholder="https://www.linkedin.com/posts/... or /feed/update/urn:li:activity:..." />
@@ -66,6 +98,7 @@
       </div>
 
       <button id="start" class="primary wide" disabled>Export comments</button>
+      </div>
     </section>
 
     <!-- HISTORY -->

@@ -1,8 +1,9 @@
-import { DEFAULT_SETTINGS, MAX_EXPORT } from '../lib/constants.js';
+import { DEFAULT_SETTINGS, MAX_EXPORT, MAX_POSTS } from '../lib/constants.js';
 import { parsePostInput } from '../lib/postUrl.js';
+import { parseProfileInput, isProfilePage } from '../lib/profileUrl.js';
 import { isLoggedIn } from '../lib/linkedin.js';
 import { testHunterKey } from '../lib/emailFinder.js';
-import { downloadRecords, resolveHidden, applyRowOptions } from '../lib/export.js';
+import { downloadRecords, resolveHidden, applyRowOptions, exportFileBase } from '../lib/export.js';
 import {
   getSettings,
   saveSettings,
@@ -70,6 +71,69 @@ $('with-profile').addEventListener('change', (e) => {
   if (!e.target.checked) $('with-email').checked = $('with-contact').checked = false;
 });
 
+// ---------- comments / posts switch ----------
+
+const modeOf = () => document.querySelector('input[name="mode"]:checked').value;
+
+function setMode(mode) {
+  document.querySelector(`input[name="mode"][value="${mode}"]`).checked = true;
+  $('comments-fields').classList.toggle('hidden', mode !== 'comments');
+  $('posts-fields').classList.toggle('hidden', mode !== 'posts');
+}
+
+document.querySelectorAll('input[name="mode"]').forEach((r) =>
+  r.addEventListener('change', () => {
+    setMode(modeOf());
+    chrome.storage.local.get('lastForm').then(({ lastForm }) =>
+      chrome.storage.local.set({ lastForm: { ...(lastForm || {}), mode: modeOf() } })
+    );
+  })
+);
+
+// ---------- posts mode ----------
+
+const profileInput = $('profile-url');
+const postsLimitInput = $('posts-limit');
+const postsLimitRange = $('posts-limit-range');
+
+function validateProfile() {
+  const value = profileInput.value.trim();
+  const parsed = parseProfileInput(value);
+  $('profile-error').textContent = value && !parsed.ok ? parsed.error : '';
+  $('profile-error').classList.toggle('hidden', !value || parsed.ok);
+  $('start-posts').disabled = !parsed.ok || !(Number(postsLimitInput.value) > 0);
+  return parsed;
+}
+
+profileInput.addEventListener('input', validateProfile);
+postsLimitRange.addEventListener('input', () => {
+  postsLimitInput.value = postsLimitRange.value;
+  validateProfile();
+});
+postsLimitInput.addEventListener('input', () => {
+  postsLimitRange.value = postsLimitInput.value;
+  validateProfile();
+});
+
+$('start-posts').addEventListener('click', async () => {
+  const profile = validateProfile();
+  if (!profile.ok) return;
+  const limit = Math.min(MAX_POSTS, Math.max(1, parseInt(postsLimitInput.value, 10) || 1));
+  const job = await createJob({
+    id: newId(),
+    type: 'posts',
+    input: profileInput.value.trim(),
+    profile,
+    limit,
+  });
+  const { lastForm } = await chrome.storage.local.get('lastForm');
+  await chrome.storage.local.set({ lastForm: { ...(lastForm || {}), mode: 'posts', postsLimit: limit } });
+  chrome.tabs.create({ url: dashboardUrl(job.id) });
+  window.close();
+});
+
+// ---------- comments mode ----------
+
 $('start').addEventListener('click', async () => {
   const post = validate();
   if (!post.ok) return;
@@ -86,8 +150,9 @@ $('start').addEventListener('click', async () => {
     withEmail,
     withContact,
   });
+  const { lastForm } = await chrome.storage.local.get('lastForm');
   await chrome.storage.local.set({
-    lastForm: { withProfile: $('with-profile').checked, withEmail, withContact, limit },
+    lastForm: { ...(lastForm || {}), mode: 'comments', withProfile: $('with-profile').checked, withEmail, withContact, limit },
   });
   chrome.tabs.create({ url: dashboardUrl(job.id) });
   window.close();
@@ -103,15 +168,18 @@ async function initExportTab() {
 
   $('login-warning').classList.toggle('hidden', loggedIn);
 
-  // Pre-fill from the active tab when it's a LinkedIn post
-  if (tab?.url && parsePostInput(tab.url).ok && /\/(posts|feed\/update)\//.test(tab.url)) {
-    urlInput.value = tab.url.split('?')[0];
-  }
+  // Pre-fill from the active tab: a post → Comments mode, a profile → Posts mode
+  const onPost = tab?.url && parsePostInput(tab.url).ok && /\/(posts|feed\/update)\//.test(tab.url);
+  const onProfile = tab?.url && isProfilePage(tab.url) && parseProfileInput(tab.url).ok;
+  if (onPost) urlInput.value = tab.url.split('?')[0];
+  if (onProfile) profileInput.value = parseProfileInput(tab.url).url;
+  setMode(onPost ? 'comments' : onProfile ? 'posts' : lastForm?.mode === 'posts' ? 'posts' : 'comments');
 
   if (lastForm) {
     $('with-profile').checked = !!lastForm.withProfile;
     $('with-contact').checked = !!lastForm.withContact;
     limitInput.value = limitRange.value = lastForm.limit || 2500;
+    postsLimitInput.value = postsLimitRange.value = lastForm.postsLimit || 50;
   }
 
   const hasKey = !!finder.apiKey;
@@ -124,6 +192,7 @@ async function initExportTab() {
       : el('span', {}, '(', el('a', { href: '#', onclick: (e) => (e.preventDefault(), showTab('email')) }, 'add an API key'), ' first)')
   );
   validate();
+  validateProfile();
 }
 
 // ---------- history tab ----------
@@ -138,6 +207,7 @@ async function renderHistory() {
         ? el('span', { class: 'pill done' }, 'Done')
         : el('span', { class: 'pill' }, 'Unfinished');
       const extras = [job.withProfile && 'profiles', job.withContact && 'contacts', job.withEmail && 'emails'].filter(Boolean);
+      const kind = job.type === 'posts' ? 'posts' : job.fromPosts ? `comments on ${job.sources?.length || 0} posts` : 'comments';
       return el(
         'div',
         { class: 'job' },
@@ -145,7 +215,7 @@ async function renderHistory() {
         el(
           'div',
           { class: 'job-meta' },
-          `${formatDate(job.createdAt)} · ${job.total} rows`,
+          `${formatDate(job.createdAt)} · ${kind} · ${job.total} rows`,
           extras.length ? ` · with ${extras.join(' & ')}` : '',
           ' ',
           status
@@ -186,7 +256,7 @@ async function downloadJob(job) {
   const count = applyRowOptions(ready, settings.rowPrefs).length;
   if (!count) return alert('No rows left to download with the current row options.');
   try {
-    downloadRecords(ready, `LI_COMMENTS_${job.post?.id || job.id}_${count}`, settings.exportType, {
+    downloadRecords(ready, exportFileBase(job, count), settings.exportType, {
       hidden: resolveHidden(settings.columnPrefs),
       rows: settings.rowPrefs,
     });

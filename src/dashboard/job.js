@@ -1,16 +1,23 @@
 // Runs one export job inside the dashboard tab.
 //
-// Loop: enrich any row that still needs it (profile / email) → otherwise fetch the
-// next page of comments → wait a random delay → repeat, until the limit is hit or
-// the post runs out of comments. Progress is saved to storage so jobs can resume.
+// Two kinds of job share the same plumbing (status, pause/resume, delays, saving):
+//
+//  - Comments job (ExportJob): for each post in `meta.sources` (one post normally, or every
+//    post of a Posts export), fetch comments page by page; enrich any row that still needs
+//    it (profile / contact / email) before fetching more. One post after another.
+//  - Posts job (PostsJob): resolve the profile, then fetch its posts page by page.
+//
+// Every request is followed by a random delay; progress is saved so jobs can resume.
 
-import { PAGE_SIZE, SPLIT_EVERY } from '../lib/constants.js';
+import { PAGE_SIZE, POSTS_PAGE_SIZE, SPLIT_EVERY } from '../lib/constants.js';
 import {
   resolveSocialDetailUrn,
   fetchCommentsPage,
   fetchProfile,
   fetchCompany,
   fetchContactInfo,
+  resolveProfile,
+  fetchProfilePostsPage,
   LinkedInError,
 } from '../lib/linkedin.js';
 import { findEmail, EmailFinderError } from '../lib/emailFinder.js';
@@ -25,7 +32,12 @@ export const STATUS = {
   FINISHED: 'finished',
 };
 
-export class ExportJob extends EventTarget {
+/** The right job class for a saved job. */
+export function jobRunner(meta) {
+  return meta.type === 'posts' ? new PostsJob(meta) : new ExportJob(meta);
+}
+
+class BaseJob extends EventTarget {
   constructor(meta) {
     super();
     this.meta = { ...meta };
@@ -38,7 +50,7 @@ export class ExportJob extends EventTarget {
     this.actions = 0;
     this.abort = null;
     this.saveTimer = null;
-    this.needsEnrichment = !!(meta.withProfile || meta.withEmail || meta.withContact);
+    this.needsEnrichment = false;
   }
 
   // ---------- public API ----------
@@ -46,16 +58,23 @@ export class ExportJob extends EventTarget {
   async load() {
     this.rows = await getRows(this.meta.id);
     this.rows.forEach((r) => this.seen.add(r.id));
+    this.afterLoad();
     if (this.meta.finished) this.setStatus(STATUS.FINISHED);
     this.emit('update');
   }
+
+  afterLoad() {}
 
   start() {
     if (this.status === STATUS.RUNNING || this.status === STATUS.FINISHED) return;
     this.error = '';
     this.abort = new AbortController();
     this.setStatus(STATUS.RUNNING);
-    this.run(this.abort.signal);
+    const { signal } = this.abort;
+    this.run(signal).catch((e) => {
+      console.error(e);
+      if (!signal.aborted) this.pause(e.message || String(e));
+    });
   }
 
   pause(reason = '') {
@@ -72,76 +91,193 @@ export class ExportJob extends EventTarget {
     return this.needsEnrichment ? this.rows.filter((r) => r.enriched) : this.rows;
   }
 
-  get target() {
-    const total = this.meta.postTotal;
-    return total ? Math.min(this.meta.limit, total) : this.meta.limit;
+  // ---------- shared loop helpers ----------
+
+  /** Random delay, plus a long break every N requests. Returns false if paused meanwhile. */
+  async wait(settings, signal, extraMs = 0) {
+    let ms = randomInt(settings.delayMin * 1000, settings.delayMax * 1000) + extraMs;
+    let label = 'Waiting';
+    if (settings.pauseEvery > 0 && this.actions > 0 && this.actions % settings.pauseEvery === 0) {
+      ms = settings.pauseMinutes * 60000;
+      label = 'Taking a break';
+      this.actions++; // don't trigger the same break twice
+    }
+    this.waitUntil = Date.now() + ms;
+    this.setMessage(label);
+    const ok = await sleep(ms, signal);
+    this.waitUntil = 0;
+    return ok && !signal.aborted;
   }
 
-  // ---------- loop ----------
+  finish(message = 'Done') {
+    this.meta.finished = true;
+    this.waitUntil = 0;
+    this.message = message;
+    this.setStatus(STATUS.FINISHED);
+    this.persist(true);
+    this.emit('finished');
+  }
+
+  checkChunks() {
+    const ready = this.readyRows.length;
+    const done = this.meta.chunksDone || 0;
+    if (Math.floor(ready / SPLIT_EVERY) > done) {
+      const from = done * SPLIT_EVERY;
+      this.meta.chunksDone = done + 1;
+      this.emit('chunk', { part: done + 1, rows: this.readyRows.slice(from, from + SPLIT_EVERY) });
+      this.persist();
+    }
+  }
+
+  // ---------- plumbing ----------
+
+  setStatus(s) {
+    this.status = s;
+    this.emit('update');
+  }
+
+  setMessage(m) {
+    this.message = m;
+    this.emit('update');
+  }
+
+  emit(type, detail) {
+    this.dispatchEvent(new CustomEvent(type, { detail }));
+  }
+
+  /** Job fields saved alongside the rows. */
+  progress() {
+    return { finished: !!this.meta.finished, chunksDone: this.meta.chunksDone || 0 };
+  }
+
+  /** Debounced save (immediate when `now`). */
+  persist(now = false) {
+    clearTimeout(this.saveTimer);
+    const save = () =>
+      saveProgress(this.meta.id, this.rows, this.progress()).catch((e) => console.error('save failed', e));
+    if (now) return save();
+    this.saveTimer = setTimeout(save, 2000);
+  }
+}
+
+// =====================================================================
+// Comments
+// =====================================================================
+
+export class ExportJob extends BaseJob {
+  constructor(meta) {
+    super(meta);
+    this.needsEnrichment = !!(meta.withProfile || meta.withEmail || meta.withContact);
+    // Jobs saved before multi-post support describe a single post with top-level fields
+    if (!Array.isArray(this.meta.sources)) {
+      this.meta.sources = [
+        {
+          post: meta.post,
+          socialDetailUrn: meta.socialDetailUrn || '',
+          start: meta.start || 0,
+          total: meta.postTotal ?? null,
+          done: !!meta.reachedEnd,
+          count: null,
+        },
+      ];
+    }
+  }
+
+  afterLoad() {
+    const [only] = this.meta.sources;
+    if (this.meta.sources.length === 1 && only.count == null) only.count = this.rows.length;
+  }
+
+  /** Max comments per post (for a single-post export, the whole export). */
+  get limit() {
+    return this.meta.limit;
+  }
+
+  get target() {
+    return this.meta.sources.reduce(
+      (sum, s) => sum + (s.total != null ? Math.min(this.limit, s.total) : this.limit),
+      0
+    );
+  }
+
+  get currentSource() {
+    return this.meta.sources.find((s) => !s.done) || null;
+  }
+
+  get sourcesDone() {
+    return this.meta.sources.filter((s) => s.done).length;
+  }
 
   async run(signal) {
-    try {
-      if (!this.meta.socialDetailUrn) {
+    while (!signal.aborted) {
+      const settings = await getSettings();
+
+      const pending = this.needsEnrichment && this.rows.find((r) => !r.enriched);
+      if (pending) {
+        await this.enrich(pending, settings);
+        this.checkChunks();
+        const extra = this.meta.withEmail ? (await getEmailFinder()).delaySeconds * 1000 : 0;
+        if (!(await this.wait(settings, signal, extra))) return;
+        continue;
+      }
+
+      const source = this.currentSource;
+      if (!source) {
+        this.finish();
+        return;
+      }
+
+      if (!source.socialDetailUrn) {
         this.setMessage('Finding post…');
-        this.meta.socialDetailUrn = await resolveSocialDetailUrn(this.meta.post);
+        source.socialDetailUrn = await resolveSocialDetailUrn(source.post);
         this.persist(true);
       }
 
-      while (!signal.aborted) {
-        const settings = await getSettings();
-
-        const pending = this.needsEnrichment && this.rows.find((r) => !r.enriched);
-        if (pending) {
-          await this.enrich(pending, settings);
-          this.checkChunks();
-          const extra = this.meta.withEmail ? (await getEmailFinder()).delaySeconds * 1000 : 0;
-          if (!(await this.wait(settings, signal, extra))) return;
-          continue;
-        }
-
-        if (this.rows.length >= this.meta.limit || this.meta.reachedEnd) {
-          this.finish();
-          return;
-        }
-
-        await this.fetchNextPage(settings);
-        this.checkChunks();
-        if (this.meta.reachedEnd && !this.rows.some((r) => !r.enriched && this.needsEnrichment)) {
-          this.finish();
-          return;
-        }
-        if (!(await this.wait(settings, signal))) return;
+      await this.fetchNextPage(source, settings);
+      this.checkChunks();
+      if (!this.currentSource && !(this.needsEnrichment && this.rows.some((r) => !r.enriched))) {
+        this.finish();
+        return;
       }
-    } catch (e) {
-      console.error(e);
-      if (signal.aborted) return;
-      this.pause(e.message || String(e));
+      if (!(await this.wait(settings, signal))) return;
     }
   }
 
-  async fetchNextPage(settings) {
-    this.setMessage('Loading comments…');
+  async fetchNextPage(source, settings) {
+    const many = this.meta.sources.length > 1;
+    const index = this.meta.sources.indexOf(source) + 1;
+    this.setMessage(many ? `Loading comments (post ${index} of ${this.meta.sources.length})…` : 'Loading comments…');
     const { total, comments } = await fetchCommentsPage({
-      socialDetailUrn: this.meta.socialDetailUrn,
+      socialDetailUrn: source.socialDetailUrn,
       sortOrder: this.meta.sortOrder,
-      start: this.meta.start || 0,
+      start: source.start || 0,
       queryId: settings.commentsQueryId,
     });
     this.actions++;
-    this.meta.postTotal = total;
-    this.meta.start = (this.meta.start || 0) + PAGE_SIZE;
+    source.total = total;
+    source.start = (source.start || 0) + PAGE_SIZE;
+    source.count = source.count || 0;
 
     let added = 0;
     for (const c of comments) {
-      if (this.seen.has(c.id) || this.rows.length >= this.meta.limit) continue;
+      if (this.seen.has(c.id) || source.count >= this.limit) continue;
       this.seen.add(c.id);
-      this.rows.push({ ...c, enriched: !this.needsEnrichment });
+      const row = { ...c, enriched: !this.needsEnrichment };
+      if (source.postUrl) {
+        Object.assign(row, { postUrl: source.postUrl, postText: source.postText || '', postedAt: source.postedAt ?? null });
+      }
+      this.rows.push(row);
+      source.count++;
       added++;
     }
 
-    if (total === 0 && this.rows.length === 0) this.meta.noComments = true;
-    if (added === 0 || comments.length === 0 || (total && this.meta.start >= total)) {
-      this.meta.reachedEnd = true;
+    if (
+      added === 0 ||
+      comments.length === 0 ||
+      source.count >= this.limit ||
+      (total && source.start >= total)
+    ) {
+      source.done = true;
     }
     this.persist();
     this.emit('update');
@@ -220,72 +356,101 @@ export class ExportJob extends EventTarget {
     }
   }
 
-  /** Random delay, plus a long break every N requests. Returns false if paused meanwhile. */
-  async wait(settings, signal, extraMs = 0) {
-    let ms = randomInt(settings.delayMin * 1000, settings.delayMax * 1000) + extraMs;
-    let label = 'Waiting';
-    if (settings.pauseEvery > 0 && this.actions > 0 && this.actions % settings.pauseEvery === 0) {
-      ms = settings.pauseMinutes * 60000;
-      label = 'Taking a break';
-      this.actions++; // don't trigger the same break twice
+  finish() {
+    const noComments = this.rows.length === 0 && this.meta.sources.every((s) => s.total === 0);
+    if (noComments) this.meta.noComments = true;
+    super.finish(
+      noComments ? (this.meta.sources.length > 1 ? 'These posts have no comments.' : 'This post has no comments.') : 'Done'
+    );
+  }
+
+  progress() {
+    const [first] = this.meta.sources;
+    return {
+      ...super.progress(),
+      sources: this.meta.sources,
+      noComments: !!this.meta.noComments,
+      // single-post fields, kept so older code paths and History still read them
+      socialDetailUrn: first?.socialDetailUrn,
+      postTotal: this.meta.sources.length === 1 ? first?.total : undefined,
+    };
+  }
+}
+
+// =====================================================================
+// Posts
+// =====================================================================
+
+export class PostsJob extends BaseJob {
+  get target() {
+    return this.meta.reachedEnd ? this.rows.length : this.meta.limit;
+  }
+
+  async run(signal) {
+    if (!this.meta.author?.profileUrn) {
+      this.setMessage('Finding profile…');
+      const settings = await getSettings();
+      this.meta.author = await resolveProfile(this.meta.profile, settings.profileDecoration);
+      this.actions++;
+      this.persist(true);
+      this.emit('update');
+      if (!(await this.wait(settings, signal))) return;
     }
-    this.waitUntil = Date.now() + ms;
-    this.setMessage(label);
-    const ok = await sleep(ms, signal);
-    this.waitUntil = 0;
-    return ok && !signal.aborted;
+
+    while (!signal.aborted) {
+      const settings = await getSettings();
+      if (this.rows.length >= this.meta.limit || this.meta.reachedEnd) {
+        this.finish();
+        return;
+      }
+      await this.fetchNextPage();
+      if (this.rows.length >= this.meta.limit || this.meta.reachedEnd) {
+        this.finish();
+        return;
+      }
+      if (!(await this.wait(settings, signal))) return;
+    }
+  }
+
+  async fetchNextPage() {
+    this.setMessage('Loading posts…');
+    const a = this.meta.author;
+    const start = this.meta.start || 0;
+    const { posts, paginationToken, count } = await fetchProfilePostsPage({
+      profileUrn: a.profileUrn,
+      start,
+      paginationToken: this.meta.paginationToken || '',
+      owner: { publicIdentifier: a.publicIdentifier, name: a.name, headline: a.headline, url: a.url },
+    });
+    this.actions++;
+    this.meta.start = start + count;
+    this.meta.paginationToken = paginationToken;
+
+    let added = 0;
+    for (const p of posts) {
+      if (this.seen.has(p.id) || this.rows.length >= this.meta.limit) continue;
+      this.seen.add(p.id);
+      this.rows.push(p);
+      added++;
+    }
+    // No token on a short page = last page (a full page without a token is retried with `start`)
+    if (count === 0 || added === 0 || (!paginationToken && count < POSTS_PAGE_SIZE)) this.meta.reachedEnd = true;
+    this.checkChunks();
+    this.persist();
+    this.emit('update');
   }
 
   finish() {
-    if (this.rows.length > this.meta.limit) this.rows = this.rows.slice(0, this.meta.limit);
-    this.meta.finished = true;
-    this.waitUntil = 0;
-    this.message = this.meta.noComments ? 'This post has no comments.' : 'Done';
-    this.setStatus(STATUS.FINISHED);
-    this.persist(true);
-    this.emit('finished');
+    super.finish(this.rows.length ? 'Done' : 'No posts found on this profile.');
   }
 
-  checkChunks() {
-    const ready = this.readyRows.length;
-    const done = this.meta.chunksDone || 0;
-    if (Math.floor(ready / SPLIT_EVERY) > done) {
-      const from = done * SPLIT_EVERY;
-      this.meta.chunksDone = done + 1;
-      this.emit('chunk', { part: done + 1, rows: this.readyRows.slice(from, from + SPLIT_EVERY) });
-      this.persist();
-    }
-  }
-
-  // ---------- plumbing ----------
-
-  setStatus(s) {
-    this.status = s;
-    this.emit('update');
-  }
-
-  setMessage(m) {
-    this.message = m;
-    this.emit('update');
-  }
-
-  emit(type, detail) {
-    this.dispatchEvent(new CustomEvent(type, { detail }));
-  }
-
-  /** Debounced save (immediate when `now`). */
-  persist(now = false) {
-    clearTimeout(this.saveTimer);
-    const save = () =>
-      saveProgress(this.meta.id, this.rows, {
-        socialDetailUrn: this.meta.socialDetailUrn,
-        start: this.meta.start,
-        postTotal: this.meta.postTotal,
-        reachedEnd: !!this.meta.reachedEnd,
-        finished: !!this.meta.finished,
-        chunksDone: this.meta.chunksDone || 0,
-      }).catch((e) => console.error('save failed', e));
-    if (now) return save();
-    this.saveTimer = setTimeout(save, 2000);
+  progress() {
+    return {
+      ...super.progress(),
+      author: this.meta.author,
+      start: this.meta.start || 0,
+      paginationToken: this.meta.paginationToken || '',
+      reachedEnd: !!this.meta.reachedEnd,
+    };
   }
 }

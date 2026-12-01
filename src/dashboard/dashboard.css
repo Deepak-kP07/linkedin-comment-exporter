@@ -84,3 +84,11 @@ tr.pending td { color: var(--muted); }
 .row-options label.check { margin: 0; align-items: center; }
 .row-options label.check input { margin-top: 0; }
 .row-options .hint { margin: 0; }
+
+/* Export comments from a Posts export */
+#from-posts h2 { margin-bottom: 2px; }
+.fp-grid { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 10px 0 6px; }
+.fp-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+.fp-grid select { width: auto; }
+.fp-grid input[type="number"] { width: 100px; }
+#from-posts .actions { margin-top: 10px; }

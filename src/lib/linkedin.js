@@ -1,7 +1,7 @@
 // LinkedIn "voyager" API client. Runs in extension pages (popup/dashboard),
 // which share the user's logged-in linkedin.com cookies via host_permissions.
 
-import { LINKEDIN_ORIGIN, PAGE_SIZE } from './constants.js';
+import { LINKEDIN_ORIGIN, PAGE_SIZE, POSTS_PAGE_SIZE } from './constants.js';
 import {
   parseCommentsResponse,
   parseSocialDetailUrn,
@@ -9,6 +9,7 @@ import {
   parseProfile,
   parseCompany,
   parseContactInfo,
+  parseProfilePosts,
 } from './parse.js';
 import { fallbackSocialDetailUrn } from './postUrl.js';
 
@@ -142,4 +143,41 @@ export async function fetchContactInfo(publicIdentifier) {
   const info = parseContactInfo(await voyagerGet(path, '', 'json'));
   if (!info) throw new LinkedInError('Contact info not available.', 404);
   return info;
+}
+
+/**
+ * Look up the profile behind a "Posts" export: its internal URN plus name/headline.
+ * @param {{publicIdentifier: string, profileId: string, url: string}} ref from parseProfileInput
+ */
+export async function resolveProfile(ref, decoration) {
+  try {
+    const p = await fetchProfile(ref.publicIdentifier || ref.profileId, decoration);
+    const urn = p.profileUrn || (ref.profileId ? `urn:li:fsd_profile:${ref.profileId}` : '');
+    if (!urn) throw new LinkedInError('Could not find this profile.', 404);
+    return {
+      profileUrn: urn,
+      publicIdentifier: p.publicIdentifier || ref.publicIdentifier,
+      name: `${p.firstName} ${p.lastName}`.trim(),
+      headline: p.headline,
+      url: p.publicIdentifier ? `${LINKEDIN_ORIGIN}/in/${encodeURIComponent(p.publicIdentifier)}/` : ref.url,
+    };
+  } catch (e) {
+    // An ACoA… link already carries the id, so a failed lookup isn't fatal for it
+    if (ref.profileId && !(e instanceof LinkedInError && e.isFatal)) {
+      return { profileUrn: `urn:li:fsd_profile:${ref.profileId}`, publicIdentifier: '', name: '', headline: '', url: ref.url };
+    }
+    if (e instanceof LinkedInError && e.status === 404) {
+      throw new LinkedInError('Could not find this profile. Check the link.', 404);
+    }
+    throw e;
+  }
+}
+
+/** One page of a member's posts and reposts, newest first (the profile's Activity → Posts list). */
+export async function fetchProfilePostsPage({ profileUrn, start, paginationToken, owner }) {
+  let q =
+    `q=memberShareFeed&moduleKey=${enc('member-shares:phone')}&count=${POSTS_PAGE_SIZE}&start=${start}` +
+    `&profileUrn=${enc(profileUrn)}&includeLongTermHistory=true`;
+  if (paginationToken) q += `&paginationToken=${enc(paginationToken)}`;
+  return parseProfilePosts(await voyagerGet('/voyager/api/identity/profileUpdatesV2', q, 'json'), owner);
 }

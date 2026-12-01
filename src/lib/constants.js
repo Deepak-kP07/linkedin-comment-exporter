@@ -10,6 +10,8 @@ export const DEFAULT_PROFILE_DECORATION =
   'com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-91';
 
 export const PAGE_SIZE = 10; // comments per request (same as linkedin.com)
+export const POSTS_PAGE_SIZE = 20; // profile posts per request
+export const MAX_POSTS = 1000;
 export const SPLIT_EVERY = 1000; // rows per file when "split download" is on
 export const HISTORY_LIMIT = 100; // keep at most this many export jobs
 export const MAX_EXPORT = 50000;
@@ -30,7 +32,7 @@ export const DEFAULT_SETTINGS = {
   commentsQueryId: DEFAULT_COMMENTS_QUERY_ID,
   profileDecoration: DEFAULT_PROFILE_DECORATION,
   columnPrefs: null, // null = recommended columns; else { hidden: [column names] }
-  rowPrefs: { onePerPerson: true, skipAuthor: false, skipReplies: false },
+  rowPrefs: { onePerPerson: true, skipAuthor: false, skipReplies: false, skipReposts: false },
 };
 
 export const DEFAULT_EMAIL_FINDER = {

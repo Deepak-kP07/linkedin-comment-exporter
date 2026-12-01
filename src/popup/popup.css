@@ -34,3 +34,6 @@ code { font-size: 11px; background: var(--bg-soft); padding: 1px 4px; border-rad
   background: var(--bg-soft); color: var(--muted);
 }
 .pill.done { background: color-mix(in srgb, var(--ok) 15%, var(--bg)); color: var(--ok); }
+
+.mode-switch { display: flex; }
+.mode-switch label { flex: 1; text-align: center; }

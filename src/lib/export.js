@@ -98,11 +98,43 @@ const EMAIL_FIELDS = ['Email Found', 'Work Email', 'Email Score', 'Verify Status
 // Single "best" email column shown first when any email source is on
 const BEST_EMAIL_FIELDS = ['Best Email', 'Email Source'];
 
+// Which post a comment belongs to (comments exported from a Posts export)
+const ON_POST_FIELDS = ['Post Url', 'Post Text', 'Posted At'];
+
+// ---- Posts export ----
+const POST_FIELDS = ['Post Url', 'Posted At', 'Post Text', 'Hashtags', 'Mentions', 'Post ID', 'Share Url'];
+const POST_TYPE_FIELDS = [
+  'Post Type',
+  'Media Type',
+  'Media Url',
+  'Link Url',
+  'Link Title',
+  'Original Author',
+  'Original Author Link',
+  'Original Post Url',
+];
+const REACTION_FIELDS = ['Likes', 'Celebrates', 'Supports', 'Loves', 'Insightfuls', 'Funnies'];
+const ENGAGEMENT_FIELDS = [
+  'Total Engagement',
+  'Reactions',
+  'Comments',
+  'Reposts',
+  ...REACTION_FIELDS,
+  'Video Views',
+  'Impressions',
+];
+const POST_AUTHOR_FIELDS = ['Author Name', 'Author Headline', 'Author Profile Link'];
+const ALL_POST_FIELDS = [...POST_FIELDS, ...POST_TYPE_FIELDS, ...ENGAGEMENT_FIELDS, ...POST_AUTHOR_FIELDS];
+
 /**
  * Column groups in export order. `recommended` columns are ticked by default in the
  * dashboard's column picker; the rest are available but start unticked.
  */
 export const COLUMN_GROUPS = [
+  {
+    key: 'onPost', label: 'Post', requires: 'fromPosts', fields: ON_POST_FIELDS,
+    recommended: ON_POST_FIELDS,
+  },
   {
     key: 'commenter', label: 'Commenter', requires: null, fields: COMMENTER_FIELDS,
     recommended: ['Full Name', 'First Name', 'Last Name', 'Subtitle', 'Profile Link', 'Degree'],
@@ -141,10 +173,32 @@ export const COLUMN_GROUPS = [
   },
 ];
 
+/** Column groups of a Posts export. */
+export const POST_COLUMN_GROUPS = [
+  {
+    key: 'post', label: 'Post', fields: POST_FIELDS,
+    recommended: ['Post Url', 'Posted At', 'Post Text', 'Hashtags'],
+  },
+  {
+    key: 'postType', label: 'Type & media', fields: POST_TYPE_FIELDS,
+    recommended: ['Post Type', 'Media Type', 'Original Author'],
+  },
+  {
+    key: 'engagement', label: 'Engagement', fields: ENGAGEMENT_FIELDS,
+    recommended: ['Total Engagement', 'Reactions', 'Comments', 'Reposts'],
+  },
+  {
+    key: 'postAuthor', label: 'Author', fields: POST_AUTHOR_FIELDS,
+    recommended: ['Author Name'],
+  },
+];
+
 /** Columns left out until the user ticks them. */
-export const DEFAULT_HIDDEN = COLUMN_GROUPS.flatMap((g) =>
+export const DEFAULT_HIDDEN = [...COLUMN_GROUPS, ...POST_COLUMN_GROUPS].flatMap((g) =>
   g.fields.filter((f) => !g.recommended.includes(f))
 );
+
+export const isPostRecords = (records) => records.length > 0 && records[0].recordType === 'post';
 
 /** Saved column choice → hidden column names (null/undefined = recommended set). */
 export function resolveHidden(columnPrefs) {
@@ -165,7 +219,9 @@ const personKey = (r) =>
  *    and the other comment fields come from their first top-level comment (or first reply)
  * Every record gets `personCommentCount` = comments by that person left after filtering.
  */
-export function applyRowOptions(records, { onePerPerson = false, skipAuthor = false, skipReplies = false } = {}) {
+export function applyRowOptions(records, { onePerPerson = false, skipAuthor = false, skipReplies = false, skipReposts = false } = {}) {
+  // Posts export: the only row option is leaving out plain reposts
+  if (isPostRecords(records)) return skipReposts ? records.filter((r) => r.postType !== 'Repost') : records;
   const kept = records.filter((r) => !(skipAuthor && r.isAuthor) && !(skipReplies && isReply(r)));
   const byPerson = new Map();
   for (const r of kept) {
@@ -185,8 +241,10 @@ export function applyRowOptions(records, { onePerPerson = false, skipAuthor = fa
 }
 
 /** Groups an export job can fill, given its options. */
-export function availableGroups({ withProfile, withContact, withEmail } = {}) {
+export function availableGroups({ type, withProfile, withContact, withEmail, fromPosts } = {}) {
+  if (type === 'posts') return POST_COLUMN_GROUPS;
   const has = {
+    fromPosts: !!fromPosts,
     profile: !!withProfile,
     contact: !!withContact,
     email: !!withEmail,
@@ -247,6 +305,8 @@ function fullName(first = '', last = '') {
  */
 export function toTable(input, { hidden = [], rows: rowOptions } = {}) {
   const records = rowOptions ? applyRowOptions(input, rowOptions) : input;
+  if (isPostRecords(records)) return pickColumns(ALL_POST_FIELDS, records.map(postRow), hidden);
+  const withPost = records.some((r) => r.postUrl);
   const withProfile = records.some((r) => r.user || r.profileError);
   const withEmail = records.some((r) => r.email);
   const withContact = records.some((r) => r.contact || r.contactError);
@@ -256,6 +316,9 @@ export function toTable(input, { hidden = [], rows: rowOptions } = {}) {
     const publicId = u?.publicIdentifier || r.publicIdentifier;
     const isMember = r.commenterType !== 'company';
     const row = {
+      'Post Url': r.postUrl || '',
+      'Post Text': r.postText || '',
+      'Posted At': isoTime(r.postedAt),
       'Public Identifier': publicId,
       'Profile Link': isMember && publicId ? `https://www.linkedin.com/in/${publicId}/` : r.profileUrl,
       'Profile ID': r.profileId,
@@ -361,18 +424,75 @@ export function toTable(input, { hidden = [], rows: rowOptions } = {}) {
     return row;
   });
 
-  const all = [...BASE_FIELDS];
+  const all = withPost ? [...ON_POST_FIELDS, ...BASE_FIELDS] : [...BASE_FIELDS];
   if (withContact || withEmail) all.push(...BEST_EMAIL_FIELDS);
   if (withProfile) all.push(...PROFILE_FIELDS);
   if (withContact) all.push(...CONTACT_FIELDS);
   if (withEmail) all.push(...EMAIL_FIELDS);
+  return pickColumns(all, data, hidden);
+}
 
+/** Keep the columns that aren't hidden, also in the row objects so JSON output matches. */
+function pickColumns(all, data, hidden) {
   const skip = new Set(hidden);
   const fields = all.filter((f) => !skip.has(f));
-  if (!skip.size) return { fields, data };
-  // Also drop hidden keys from the row objects, so JSON output matches
-  const picked = data.map((row) => Object.fromEntries(fields.map((f) => [f, row[f]])));
-  return { fields, data: picked };
+  return { fields, data: data.map((row) => Object.fromEntries(fields.map((f) => [f, row[f]]))) };
+}
+
+const isoTime = (ms) => (ms ? new Date(ms).toISOString() : '');
+
+const REACTION_KEYS = {
+  Likes: 'LIKE',
+  Celebrates: 'PRAISE',
+  Supports: 'APPRECIATION',
+  Loves: 'EMPATHY',
+  Insightfuls: 'INTEREST',
+  Funnies: 'ENTERTAINMENT',
+};
+
+/** One post record → one spreadsheet row. */
+function postRow(p) {
+  const row = {
+    'Post Url': p.postUrl,
+    'Posted At': isoTime(p.postedAt),
+    'Post Text': p.text,
+    Hashtags: p.hashtags,
+    Mentions: p.mentions,
+    'Post ID': p.postId,
+    'Share Url': p.shareUrl,
+    'Post Type': p.postType,
+    'Media Type': p.mediaType || (p.text ? 'Text' : ''),
+    'Media Url': p.mediaUrl,
+    'Link Url': p.linkUrl,
+    'Link Title': p.linkTitle,
+    'Original Author': p.originalAuthor,
+    'Original Author Link': p.originalAuthorUrl,
+    'Original Post Url': p.originalPostUrl,
+    'Total Engagement': (p.reactions || 0) + (p.comments || 0) + (p.reposts || 0),
+    Reactions: p.reactions,
+    Comments: p.comments,
+    Reposts: p.reposts,
+    'Video Views': p.videoViews ?? '',
+    Impressions: p.impressions ?? '',
+    'Author Name': p.authorName,
+    'Author Headline': p.authorHeadline,
+    'Author Profile Link': p.authorUrl,
+  };
+  for (const [col, key] of Object.entries(REACTION_KEYS)) row[col] = p.reactionCounts?.[key] ?? 0;
+  return row;
+}
+
+/** File name (without extension) for a job's download. */
+export function exportFileBase(meta, count, part) {
+  const partLabel = part ? `part${part}_` : '';
+  if (meta.type === 'posts') {
+    const who = meta.author?.publicIdentifier || meta.profile?.publicIdentifier || meta.profile?.profileId || meta.id;
+    return `LI_POSTS_${who}_${partLabel}${count}`;
+  }
+  if (meta.fromPosts) {
+    return `LI_COMMENTS_${meta.fromPosts.who || meta.id}_${meta.sources?.length || 0}posts_${partLabel}${count}`;
+  }
+  return `LI_COMMENTS_${meta.post?.id || meta.id}_${partLabel}${count}`;
 }
 
 function csvCell(v) {
@@ -433,7 +553,7 @@ export function downloadRecords(records, baseName, type = 'csv', { hidden = [], 
       });
       const ws = XLSX.utils.json_to_sheet(clipped, { header: table.fields });
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Comments');
+      XLSX.utils.book_append_sheet(wb, ws, isPostRecords(records) ? 'Posts' : 'Comments');
       XLSX.writeFile(wb, `${name}.xlsx`);
       break;
     }

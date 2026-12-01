@@ -19,7 +19,7 @@
 
     <section id="job" class="card hidden">
       <div class="post">
-        <span class="label">Post</span>
+        <span id="link-label" class="label">Post</span>
         <a id="post-link" target="_blank" rel="noopener"></a>
       </div>
 
@@ -32,8 +32,9 @@
       <div class="bar"><div id="bar-fill"></div></div>
 
       <div class="stats">
-        <div><b id="stat-rows">0</b><span>comments collected</span></div>
+        <div><b id="stat-rows">0</b><span id="stat-rows-label">comments collected</span></div>
         <div><b id="stat-target">–</b><span>target</span></div>
+        <div id="stat-sources-box" class="hidden"><b id="stat-sources">0</b><span>posts done</span></div>
         <div id="stat-profiles-box" class="hidden"><b id="stat-profiles">0</b><span>profiles loaded</span></div>
         <div id="stat-emails-box" class="hidden"><b id="stat-emails">0</b><span>emails found</span></div>
         <div id="stat-phones-box" class="hidden"><b id="stat-phones">0</b><span>phone numbers</span></div>
@@ -41,9 +42,10 @@
 
       <div class="row-options">
         <span class="label">Rows</span>
-        <label class="check"><input id="opt-onePerPerson" type="checkbox" /><span>One row per person <span class="hint">(combines their comments)</span></span></label>
-        <label class="check"><input id="opt-skipAuthor" type="checkbox" /><span>Leave out the post author</span></label>
-        <label class="check"><input id="opt-skipReplies" type="checkbox" /><span>Leave out replies</span></label>
+        <label class="check comments-only"><input id="opt-onePerPerson" type="checkbox" /><span>One row per person <span class="hint">(combines their comments)</span></span></label>
+        <label class="check comments-only"><input id="opt-skipAuthor" type="checkbox" /><span>Leave out the post author</span></label>
+        <label class="check comments-only"><input id="opt-skipReplies" type="checkbox" /><span>Leave out replies</span></label>
+        <label class="check posts-only hidden"><input id="opt-skipReposts" type="checkbox" /><span>Leave out plain reposts <span class="hint">(keeps reposts where they added their own text)</span></span></label>
       </div>
 
       <div class="actions">
@@ -58,6 +60,29 @@
         <button id="download" class="primary" disabled>Download</button>
       </div>
       <p class="hint">Keep this tab open while the export runs. Progress is saved, so you can resume later from History.</p>
+    </section>
+
+    <section id="from-posts" class="card hidden">
+      <h2>Export comments from these posts</h2>
+      <p class="hint">Collects the comments on each post above into one file, one post after another, with the same delays. Each row says which post the comment was on. Posts without comments are skipped, and so are plain reposts if <b>Leave out plain reposts</b> is ticked.</p>
+      <div class="fp-grid">
+        <label>Sort comments by
+          <select id="fp-sort">
+            <option value="RELEVANCE">Most relevant</option>
+            <option value="REVERSE_CHRONOLOGICAL">Most recent</option>
+          </select>
+        </label>
+        <label>Max comments per post
+          <input id="fp-limit" type="number" min="1" max="50000" value="500" />
+        </label>
+      </div>
+      <label class="check"><input id="fp-profile" type="checkbox" /><span>Include profile details <span class="hint">(one extra request per commenter)</span></span></label>
+      <label class="check"><input id="fp-contact" type="checkbox" /><span>Include contact info <span class="hint">(mostly 1st-degree connections; one more request per commenter)</span></span></label>
+      <label class="check" id="fp-email-label"><input id="fp-email" type="checkbox" /><span>Find work emails with Hunter.io <span class="hint" id="fp-email-hint"></span></span></label>
+      <div class="actions">
+        <button id="fp-start" class="primary" disabled>Export comments</button>
+        <span id="fp-note" class="hint"></span>
+      </div>
     </section>
 
     <details id="columns" class="card hidden">

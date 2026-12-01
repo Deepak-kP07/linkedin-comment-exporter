@@ -38,11 +38,12 @@ const TYPES = {
   P: 'com.linkedin.voyager.dash.identity.profile.Profile',
 };
 
-function commentFixture(n, { company = false } = {}) {
+const MAIN_POST = '7067849833004322817';
+function commentFixture(n, { company = false, postId = MAIN_POST } = {}) {
   return [
     {
       $type: TYPES.C,
-      entityUrn: `urn:li:fsd_comment:(${n},urn:li:activity:7067849833004322817)`,
+      entityUrn: `urn:li:fsd_comment:(${n},urn:li:activity:${postId})`,
       createdAt: 1700000000000 + n,
       pinned: n === 1,
       permalink: `https://www.linkedin.com/feed/update/urn:li:activity:7067849833004322817?commentUrn=${n}${n === 6 ? '&replyUrn=r6' : ''}`,
@@ -86,10 +87,10 @@ function commentFixture(n, { company = false } = {}) {
   ].filter(Boolean);
 }
 
-function commentsPage(start, total) {
+function commentsPage(start, total, postId = MAIN_POST) {
   const included = [];
   for (let n = start + 1; n <= Math.min(start + 10, total); n++) {
-    included.push(...commentFixture(n, { company: n === 5 }));
+    included.push(...commentFixture(n, { company: n === 5, postId }));
   }
   return { data: { data: { socialDashCommentsBySocialDetail: { paging: { total } } } }, included };
 }
@@ -97,6 +98,7 @@ function commentsPage(start, total) {
 const profileFixture = (id) => ({
   elements: [
     {
+      entityUrn: `urn:li:fsd_profile:ACoAA-${id}`,
       publicIdentifier: id,
       firstName: 'F',
       lastName: 'L',
@@ -142,6 +144,63 @@ const profileFixture = (id) => ({
   ],
 });
 
+// Profile posts: post n was created n days before 2025-06-01; ids encode the time like LinkedIn's
+const POSTS_TOTAL = 45;
+const BASE_MS = Date.UTC(2025, 5, 1);
+const postIdFor = (n) => ((BigInt(BASE_MS - n * 86400000) << 22n) + BigInt(n)).toString();
+const counts = (n) => ({
+  numLikes: 10 + n,
+  numComments: n % 3, // every third post has no comments
+  numShares: n % 5,
+  reactionTypeCounts: [
+    { reactionType: 'LIKE', count: 8 + n },
+    { reactionType: 'PRAISE', count: 2 },
+  ],
+});
+const owner = { name: { text: 'Jane Doe' }, description: { text: 'Founder at Acme' }, navigationContext: { actionTarget: 'https://www.linkedin.com/in/jane-doe?miniProfileUrn=x' } };
+function postUpdate(n) {
+  const urn = `urn:li:activity:${postIdFor(n)}`;
+  const social = { totalSocialActivityCounts: counts(n), dashEntityUrn: `urn:li:fsd_socialDetail:(${urn},${urn},urn:li:highlightedReply:-)` };
+  const base = { entityUrn: `urn:li:fs_updateV2:(${urn},MEMBER_SHARES,EMPTY,DEFAULT,false)`, updateMetadata: { urn }, socialDetail: social };
+  switch (n % 4) {
+    case 0: // plain repost: shown as the original post with a header
+      return {
+        ...base,
+        header: { text: { text: 'Jane Doe reposted this' } },
+        actor: { name: { text: 'Bob Smith' }, navigationContext: { actionTarget: 'https://www.linkedin.com/in/bob-smith?x=1' } },
+        commentary: { text: { text: `Bob's post ${n}` } },
+      };
+    case 1: // original with image, hashtags and a mention
+      return {
+        ...base,
+        actor: owner,
+        commentary: { text: { text: `Post ${n} thanks Acme Corp #growth #b2b`, attributes: [{ start: 14, length: 9, type: 'COMPANY_NAME' }] } },
+        content: { 'com.linkedin.voyager.feed.render.ImageComponent': { images: [{ attributes: [{ vectorImage: { rootUrl: 'https://media.licdn.com/p/', artifacts: [{ width: 800, fileIdentifyingUrlPathSegment: `img${n}.jpg` }] } }] }] } },
+        socialContent: { shareUrl: `https://www.linkedin.com/posts/jane-doe_post-${n}?utm=x` },
+      };
+    case 2: // quote repost (repost with their own text)
+      return {
+        ...base,
+        actor: owner,
+        commentary: { text: { text: `My take on this ${n}` } },
+        resharedUpdate: { updateMetadata: { urn: 'urn:li:activity:7000000000000000009' }, actor: { name: { text: 'Carol' }, navigationContext: { actionTarget: 'https://www.linkedin.com/in/carol' } } },
+      };
+    default: // original document post
+      return {
+        ...base,
+        actor: owner,
+        commentary: { text: { text: `Carousel ${n}` } },
+        content: { 'com.linkedin.voyager.feed.render.DocumentComponent': { document: { title: 'Deck', transcribedDocumentUrl: 'https://media.licdn.com/doc.pdf' } } },
+      };
+  }
+}
+function postsPage(start) {
+  const elements = [];
+  for (let n = start + 1; n <= Math.min(start + 20, POSTS_TOTAL); n++) elements.push(postUpdate(n));
+  const more = start + 20 < POSTS_TOTAL;
+  return { elements, metadata: { paginationToken: more ? `tok-${start + 20}` : '' }, paging: { start, count: 20 } };
+}
+
 // ---------------- fetch mock ----------------
 const calls = [];
 const TOTAL_COMMENTS = 23;
@@ -164,11 +223,21 @@ globalThis.fetch = async (url, opts = {}) => {
     if (u.pathname === '/voyager/api/graphql') {
       const start = Number(u.search.match(/start:(\d+)/)[1]);
       assert.match(u.search, /socialDetailUrn:urn%3Ali%3Afsd_socialDetail%3A%28/);
-      return json(commentsPage(start, TOTAL_COMMENTS));
+      const postId = u.search.match(/activity%3A(\d+)/)[1];
+      // posts from the profile feed have (n % 3) comments, the main test post TOTAL_COMMENTS
+      const n = [...Array(POSTS_TOTAL + 1).keys()].find((i) => i && postIdFor(i) === postId);
+      return json(commentsPage(start, n ? n % 3 : TOTAL_COMMENTS, postId));
+    }
+    if (u.pathname === '/voyager/api/identity/profileUpdatesV2') {
+      assert.equal(u.searchParams.get('q'), 'memberShareFeed');
+      assert.equal(u.searchParams.get('profileUrn'), 'urn:li:fsd_profile:ACoAA-jane-doe');
+      const start = Number(u.searchParams.get('start'));
+      if (start > 0) assert.equal(u.searchParams.get('paginationToken'), `tok-${start}`);
+      return json(postsPage(start));
     }
     if (u.pathname === '/voyager/api/identity/dash/profiles') {
       const id = u.searchParams.get('memberIdentity');
-      if (id === 'user-7') return json({}, 404); // non-fatal: row gets an error, job continues
+      if (id === 'user-7' || id === 'nobody') return json({}, 404); // non-fatal: row gets an error, job continues
       return json(profileFixture(id));
     }
     const contact = u.pathname.match(/^\/voyager\/api\/identity\/profiles\/([^/]+)\/profileContactInfo$/);
@@ -197,10 +266,11 @@ globalThis.fetch = async (url, opts = {}) => {
 
 // ---------------- imports (after mocks) ----------------
 const { parsePostInput, fallbackSocialDetailUrn } = await import('../src/lib/postUrl.js');
-const { parseCommentsResponse, findSocialDetailUrnInHtml, parseProfile, parseContactInfo, yearsOfExperience, domainFromUrl } = await import('../src/lib/parse.js');
-const { toTable, toCsv, toJson, availableGroups, applyRowOptions, COLUMN_GROUPS, DEFAULT_HIDDEN, resolveHidden } = await import('../src/lib/export.js');
+const { parseProfileInput, isProfilePage } = await import('../src/lib/profileUrl.js');
+const { parseCommentsResponse, findSocialDetailUrnInHtml, parseProfile, parseContactInfo, yearsOfExperience, domainFromUrl, parseProfilePosts, postedAtFromId, denormalize } = await import('../src/lib/parse.js');
+const { toTable, toCsv, toJson, availableGroups, applyRowOptions, COLUMN_GROUPS, POST_COLUMN_GROUPS, DEFAULT_HIDDEN, resolveHidden, exportFileBase } = await import('../src/lib/export.js');
 const storage = await import('../src/lib/storage.js');
-const { ExportJob, STATUS } = await import('../src/dashboard/job.js');
+const { ExportJob, PostsJob, jobRunner, STATUS } = await import('../src/dashboard/job.js');
 
 // ---------------- tests ----------------
 test('parsePostInput handles all link shapes', () => {
@@ -313,6 +383,7 @@ test('toTable / toCsv produce safe CSV with dynamic columns', () => {
 
 test('column picker: groups per job options, hidden columns left out of CSV and JSON', () => {
   assert.deepEqual(availableGroups({}).map((g) => g.key), ['commenter', 'comment']);
+  assert.deepEqual(availableGroups({ fromPosts: { who: 'x' } }).map((g) => g.key), ['onPost', 'commenter', 'comment']);
   assert.deepEqual(
     availableGroups({ withProfile: true, withContact: true }).map((g) => g.key),
     ['commenter', 'comment', 'bestEmail', 'job', 'experience', 'background', 'personal', 'contact']
@@ -456,4 +527,184 @@ test('end-to-end export job with profiles + emails, then resume-safe', async () 
   await again.load();
   assert.equal(again.status, STATUS.FINISHED);
   assert.equal(again.rows.length, TOTAL_COMMENTS);
+});
+
+// ======================= Posts by a person =======================
+
+test('parseProfileInput handles profile links and rejects the rest', () => {
+  const a = parseProfileInput('https://www.linkedin.com/in/jane-doe/recent-activity/all/?x=1');
+  assert.deepEqual([a.ok, a.publicIdentifier, a.profileId, a.url], [true, 'jane-doe', '', 'https://www.linkedin.com/in/jane-doe/']);
+  assert.equal(parseProfileInput('linkedin.com/in/jane-doe').publicIdentifier, 'jane-doe');
+  assert.equal(parseProfileInput('https://de.linkedin.com/in/j%C3%BCrgen-m/').publicIdentifier, 'jürgen-m');
+  const id = parseProfileInput('https://www.linkedin.com/in/ACoAABcdEfGhIjKlMn0');
+  assert.deepEqual([id.ok, id.profileId, id.publicIdentifier], [true, 'ACoAABcdEfGhIjKlMn0', '']);
+  assert.equal(parseProfileInput('urn:li:fsd_profile:ACoAABcdEfGhIjKlMn0').profileId, 'ACoAABcdEfGhIjKlMn0');
+  assert.match(parseProfileInput('https://www.linkedin.com/company/acme/').error, /Company pages/);
+  assert.match(parseProfileInput('https://www.linkedin.com/posts/a_b-activity-7000000000000000002-xx').error, /post link/);
+  assert.equal(parseProfileInput('https://example.com/in/x').ok, false);
+  assert.equal(parseProfileInput('').ok, false);
+  assert.equal(isProfilePage('https://www.linkedin.com/in/jane-doe/'), true);
+  assert.equal(isProfilePage('https://www.linkedin.com/feed/'), false);
+});
+
+test('postedAtFromId decodes the time from a post id', () => {
+  assert.equal(new Date(postedAtFromId('7067849833004322817')).toISOString(), '2023-05-26T13:11:54.488Z');
+  assert.equal(postedAtFromId(postIdFor(3)), BASE_MS - 3 * 86400000);
+  assert.equal(postedAtFromId('123'), null);
+  assert.equal(postedAtFromId('abc'), null);
+});
+
+test('parseProfilePosts: originals, reposts, quote reposts, media, engagement', () => {
+  const who = { publicIdentifier: 'jane-doe', name: 'Jane Doe', headline: 'Founder at Acme', url: 'https://www.linkedin.com/in/jane-doe/' };
+  const { posts, paginationToken, count } = parseProfilePosts(postsPage(0), who);
+  assert.equal(count, 20);
+  assert.equal(posts.length, 20);
+  assert.equal(paginationToken, 'tok-20');
+
+  const [p1, p2, p3, p4] = posts;
+  assert.equal(p1.recordType, 'post');
+  assert.equal(p1.postType, 'Original');
+  assert.equal(p1.postUrl, `https://www.linkedin.com/feed/update/urn:li:activity:${postIdFor(1)}/`);
+  assert.equal(p1.postedAt, BASE_MS - 86400000);
+  assert.equal(p1.mediaType, 'Image');
+  assert.equal(p1.mediaUrl, 'https://media.licdn.com/p/img1.jpg');
+  assert.equal(p1.hashtags, '#growth #b2b');
+  assert.equal(p1.mentions, 'Acme Corp');
+  assert.equal(p1.shareUrl, 'https://www.linkedin.com/posts/jane-doe_post-1');
+  assert.deepEqual([p1.reactions, p1.comments, p1.reposts], [11, 1, 1]);
+  assert.deepEqual(p1.reactionCounts, { LIKE: 9, PRAISE: 2 });
+  assert.equal(p1.authorName, 'Jane Doe');
+  assert.match(p1.socialDetailUrn, /^urn:li:fsd_socialDetail:\(urn:li:activity:/);
+
+  assert.equal(p2.postType, 'Quote repost');
+  assert.equal(p2.originalAuthor, 'Carol');
+  assert.equal(p2.originalPostUrl, 'https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000009/');
+  assert.equal(p2.text, 'My take on this 2');
+
+  assert.equal(p3.mediaType, 'Document');
+  assert.equal(p3.mediaUrl, 'https://media.licdn.com/doc.pdf');
+  assert.equal(p3.linkTitle, 'Deck');
+
+  assert.equal(p4.postType, 'Repost');
+  assert.equal(p4.originalAuthor, 'Bob Smith');
+  assert.equal(p4.originalAuthorUrl, 'https://www.linkedin.com/in/bob-smith');
+  assert.equal(p4.authorName, 'Jane Doe', 'author is always the profile owner');
+
+  // A repost is detected from the actor even without the header
+  const noHeader = postUpdate(4);
+  delete noHeader.header;
+  assert.equal(parseProfilePosts({ elements: [noHeader], metadata: {} }, who).posts[0].postType, 'Repost');
+
+  assert.throws(() => parseProfilePosts({}, who), /no post data/);
+  assert.equal(parseProfilePosts({ elements: [], metadata: { paginationToken: '' } }, who).count, 0);
+});
+
+test('parseProfilePosts reads the normalized response shape too', () => {
+  const urn = 'urn:li:activity:7100000000000000001';
+  const normalized = {
+    data: { '*elements': ['urn:li:fs_updateV2:1'], metadata: { paginationToken: 'next' } },
+    included: [
+      { entityUrn: 'urn:li:fs_updateV2:1', updateMetadata: { urn }, '*socialDetail': 'sd1', commentary: { text: { text: 'Hello #world' } }, actor: owner },
+      { entityUrn: 'sd1', '*totalSocialActivityCounts': 'c1', dashEntityUrn: 'urn:li:fsd_socialDetail:X' },
+      { entityUrn: 'c1', numComments: 4, numShares: 2, numLikes: 7, reactionTypeCounts: [{ reactionType: 'EMPATHY', count: 7 }] },
+    ],
+  };
+  assert.equal(denormalize(normalized).elements[0].socialDetail.totalSocialActivityCounts.numComments, 4);
+  const { posts, paginationToken } = parseProfilePosts(normalized, { publicIdentifier: 'jane-doe' });
+  assert.equal(paginationToken, 'next');
+  assert.deepEqual([posts[0].comments, posts[0].reposts, posts[0].reactions], [4, 2, 7]);
+  assert.equal(posts[0].socialDetailUrn, 'urn:li:fsd_socialDetail:X');
+  assert.equal(posts[0].text, 'Hello #world');
+  assert.equal(posts[0].authorName, 'Jane Doe', 'falls back to the actor when the owner name is unknown');
+});
+
+test('posts table: columns, reactions by type, leave out plain reposts', () => {
+  const { posts } = parseProfilePosts(postsPage(0), { publicIdentifier: 'jane-doe', name: 'Jane Doe' });
+  const t = toTable(posts);
+  const allPostFields = POST_COLUMN_GROUPS.flatMap((g) => g.fields);
+  assert.deepEqual(t.fields, allPostFields);
+  assert.equal(new Set(allPostFields).size, allPostFields.length);
+  const r1 = t.data[0];
+  assert.equal(r1['Posted At'], new Date(BASE_MS - 86400000).toISOString());
+  assert.equal(r1['Total Engagement'], 11 + 1 + 1);
+  assert.equal(r1.Likes, 9);
+  assert.equal(r1.Celebrates, 2);
+  assert.equal(r1.Loves, 0);
+  assert.equal(t.data[3]['Post Type'], 'Repost');
+
+  assert.equal(applyRowOptions(posts, { onePerPerson: true }).length, 20, 'comment row options do not merge posts');
+  const kept = applyRowOptions(posts, { skipReposts: true });
+  assert.equal(kept.length, 15);
+  assert.ok(kept.every((p) => p.postType !== 'Repost'));
+  assert.equal(toTable(posts, { rows: { skipReposts: true } }).data.length, 15);
+
+  const def = toTable(posts, { hidden: resolveHidden(null) });
+  assert.deepEqual(def.fields, ['Post Url', 'Posted At', 'Post Text', 'Hashtags', 'Post Type', 'Media Type', 'Original Author', 'Total Engagement', 'Reactions', 'Comments', 'Reposts', 'Author Name']);
+  assert.ok(toCsv(def).startsWith('﻿Post Url,Posted At'));
+  assert.deepEqual(availableGroups({ type: 'posts' }), POST_COLUMN_GROUPS);
+  assert.equal(exportFileBase({ type: 'posts', author: { publicIdentifier: 'jane-doe' } }, 45), 'LI_POSTS_jane-doe_45');
+});
+
+test('end-to-end posts export: resolves the profile, follows pagination, stops at the limit', async () => {
+  await storage.saveSettings({ delayMin: 0, delayMax: 0, pauseEvery: 0 });
+  const profile = parseProfileInput('https://www.linkedin.com/in/jane-doe/');
+  const meta = await storage.createJob({ id: 'posts1', type: 'posts', input: profile.url, profile, limit: 30 });
+  const job = jobRunner(meta);
+  assert.ok(job instanceof PostsJob);
+  await job.load();
+  calls.length = 0;
+  await runJob(job);
+  assert.equal(job.rows.length, 30);
+  assert.equal(job.meta.author.name, 'F L');
+  assert.equal(job.meta.author.profileUrn, 'urn:li:fsd_profile:ACoAA-jane-doe');
+  assert.equal(calls.filter((c) => c.url.includes('profileUpdatesV2')).length, 2);
+  await job.persist(true);
+  const saved = await storage.getJob('posts1');
+  assert.equal(saved.finished, true);
+  assert.equal(saved.total, 30);
+
+  // Without a limit it reads every page and stops when the token runs out
+  const all = jobRunner(await storage.createJob({ id: 'posts2', type: 'posts', input: profile.url, profile, limit: 1000 }));
+  await all.load();
+  await runJob(all);
+  assert.equal(all.rows.length, POSTS_TOTAL);
+  assert.equal(all.target, POSTS_TOTAL);
+
+  // A missing profile pauses with a clear message
+  const missing = jobRunner(await storage.createJob({ id: 'posts3', type: 'posts', input: 'x', profile: parseProfileInput('linkedin.com/in/nobody'), limit: 10 }));
+  await missing.load();
+  await assert.rejects(runJob(missing), /Could not find this profile/);
+});
+
+test('end-to-end comments from a posts export: one post after another, tagged with the post', async () => {
+  const posts = (await storage.getRows('posts2')).filter((p) => p.comments > 0).slice(0, 6);
+  const meta = await storage.createJob({
+    id: 'fromposts1',
+    type: 'comments',
+    input: '6 posts by Jane Doe',
+    fromPosts: { jobId: 'posts2', who: 'jane-doe', url: 'https://www.linkedin.com/in/jane-doe/' },
+    sources: posts.map((p) => ({ post: parsePostInput(p.postUrl), postUrl: p.postUrl, postText: p.text, postedAt: p.postedAt, socialDetailUrn: p.socialDetailUrn, start: 0, total: p.comments, done: false, count: 0 })),
+    sortOrder: 'RELEVANCE',
+    limit: 1, // per post
+    withProfile: false,
+  });
+  const job = jobRunner(meta);
+  assert.ok(job instanceof ExportJob);
+  await job.load();
+  assert.equal(job.target, 6);
+  calls.length = 0;
+  await runJob(job);
+  assert.equal(job.rows.length, 6, 'one comment per post');
+  assert.equal(new Set(job.rows.map((r) => r.postUrl)).size, 6);
+  assert.ok(!calls.some((c) => c.url.includes('updatesV2?')), 'socialDetail URNs come from the posts export');
+  assert.equal(job.sourcesDone, 6);
+
+  const t = toTable(job.rows, { rows: { onePerPerson: false } });
+  assert.deepEqual(t.fields.slice(0, 3), ['Post Url', 'Post Text', 'Posted At']);
+  assert.equal(t.data[0]['Post Url'], posts[0].postUrl);
+  assert.equal(exportFileBase(job.meta, 6), 'LI_COMMENTS_jane-doe_6posts_6');
+
+  // Plain single-post comment exports don't get the post columns
+  const { comments } = parseCommentsResponse(commentsPage(0, 2));
+  assert.ok(!toTable(comments).fields.includes('Post Url'));
 });

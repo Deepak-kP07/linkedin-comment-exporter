@@ -1,5 +1,5 @@
-import { ExportJob, STATUS } from './job.js';
-import { getJob, getSettings, saveSettings } from '../lib/storage.js';
+import { jobRunner, STATUS } from './job.js';
+import { getJob, getSettings, saveSettings, getEmailFinder, createJob } from '../lib/storage.js';
 import { isLoggedIn } from '../lib/linkedin.js';
 import {
   downloadRecords,
@@ -7,10 +7,12 @@ import {
   resolveHidden,
   toTable,
   applyRowOptions,
+  exportFileBase,
   DEFAULT_HIDDEN,
 } from '../lib/export.js';
-import { el } from '../lib/utils.js';
-import { SPLIT_EVERY } from '../lib/constants.js';
+import { el, newId } from '../lib/utils.js';
+import { SPLIT_EVERY, MAX_EXPORT } from '../lib/constants.js';
+import { parsePostInput } from '../lib/postUrl.js';
 
 const $ = (id) => document.getElementById(id);
 const PREVIEW_ROWS = 50;
@@ -20,17 +22,14 @@ let hiddenColumns = new Set();
 let pickerFields = [];
 const selectedCount = () => pickerFields.filter((f) => !hiddenColumns.has(f)).length;
 
-// Row options (one row per person / leave out author / leave out replies)
-const ROW_OPTIONS = ['onePerPerson', 'skipAuthor', 'skipReplies'];
+// Row options (one row per person / leave out author / leave out replies; posts: leave out reposts)
+const ROW_OPTIONS = ['onePerPerson', 'skipAuthor', 'skipReplies', 'skipReposts'];
 let rowPrefs = {};
 
 function fatal(msg) {
   $('fatal').textContent = msg;
   $('fatal').classList.remove('hidden');
 }
-
-const fileBase = (job, rows, part) =>
-  `LI_COMMENTS_${job.meta.post?.id || job.meta.id}_${part ? `part${part}_` : ''}${rows.length}`;
 
 async function main() {
   const jobId = new URLSearchParams(location.search).get('job');
@@ -40,11 +39,24 @@ async function main() {
   const settings = await getSettings();
   $('format').value = settings.exportType;
 
-  const job = new ExportJob(meta);
+  const job = jobRunner(meta);
   await job.load();
+  const isPosts = meta.type === 'posts';
 
-  $('post-link').href = meta.post?.url || `https://www.linkedin.com/feed/update/urn:li:${meta.post.kind}:${meta.post.id}/`;
+  if (isPosts) {
+    $('link-label').textContent = 'Profile';
+    $('post-link').href = meta.profile?.url || meta.input;
+  } else if (meta.fromPosts) {
+    $('link-label').textContent = 'Comments on';
+    $('post-link').href = meta.fromPosts.url || '#';
+  } else {
+    $('post-link').href = meta.post?.url || `https://www.linkedin.com/feed/update/urn:li:${meta.post.kind}:${meta.post.id}/`;
+  }
   $('post-link').textContent = meta.input;
+  $('stat-rows-label').textContent = isPosts ? 'posts collected' : 'comments collected';
+  $('stat-sources-box').classList.toggle('hidden', !meta.fromPosts);
+  document.querySelectorAll('.comments-only').forEach((n) => n.classList.toggle('hidden', isPosts));
+  document.querySelectorAll('.posts-only').forEach((n) => n.classList.toggle('hidden', !isPosts));
   $('stat-profiles-box').classList.toggle('hidden', !meta.withProfile);
   $('stat-emails-box').classList.toggle('hidden', !(meta.withEmail || meta.withContact));
   $('stat-phones-box').classList.toggle('hidden', !meta.withContact);
@@ -63,6 +75,7 @@ async function main() {
       rowPrefs[key] = box.checked;
       saveSettings({ rowPrefs: { ...rowPrefs } }).catch((e) => console.error(e));
       refresh();
+      if (isPosts) renderFromPosts(job);
     });
   }
 
@@ -71,7 +84,7 @@ async function main() {
     try {
       const count = applyRowOptions(rows, rowPrefs).length;
       if (!count) return alert('No rows left to download with the current row options.');
-      downloadRecords(rows, fileBase(job, { length: count }, part), $('format').value, {
+      downloadRecords(rows, exportFileBase(job.meta, count, part), $('format').value, {
         hidden: [...hiddenColumns],
         rows: rowPrefs,
       });
@@ -88,6 +101,7 @@ async function main() {
   });
 
   job.addEventListener('update', () => render(job));
+  if (isPosts) await setupFromPosts(job);
   job.addEventListener('finished', async () => {
     const s = await getSettings();
     if (s.autoDownload && job.readyRows.length) {
@@ -147,9 +161,10 @@ function render(job) {
   $('bar-fill').style.width = `${pct}%`;
 
   $('stat-rows').textContent = job.rows.length.toLocaleString();
-  $('stat-target').textContent = job.meta.postTotal
-    ? `${target.toLocaleString()}`
-    : job.meta.limit.toLocaleString();
+  $('stat-target').textContent = target.toLocaleString();
+  if (job.meta.fromPosts) {
+    $('stat-sources').textContent = `${job.sourcesDone} / ${job.meta.sources.length}`;
+  }
   $('stat-profiles').textContent = job.rows.filter((r) => r.user).length.toLocaleString();
   $('stat-emails').textContent = job.rows
     .filter((r) => r.contact?.email || r.email?.email)
@@ -162,7 +177,8 @@ function render(job) {
   const rowCount = applyRowOptions(ready, rowPrefs).length;
   $('download').disabled = rowCount === 0 || cols === 0;
   $('download').textContent = `Download ${rowCount.toLocaleString()} rows · ${cols} columns`;
-  document.title = `${status === STATUS.FINISHED ? '✓' : `${Math.round(pct)}%`} Exporting comments`;
+  document.title = `${status === STATUS.FINISHED ? '✓' : `${Math.round(pct)}%`} Exporting ${job.meta.type === 'posts' ? 'posts' : 'comments'}`;
+  if (job.meta.type === 'posts') renderFromPosts(job);
 
   // Preview table (only re-render when something changed)
   const sig = job.rows.length * 1000 + ready.length;
@@ -268,6 +284,87 @@ function setupColumnPicker(meta, savedHidden, onChange) {
   $('columns-none').onclick = () => (setFields(pickerFields, false), changed());
   $('columns').classList.remove('hidden');
   sync();
+}
+
+// ---------- "Export comments from these posts" (Posts exports only) ----------
+
+/** Posts that a comments export would cover: the row options apply, posts without comments are skipped. */
+const postsForComments = (job) =>
+  applyRowOptions(job.readyRows, rowPrefs).filter((p) => p.comments > 0 && p.socialDetailUrn);
+
+async function setupFromPosts(job) {
+  const [finder, { lastForm }] = await Promise.all([getEmailFinder(), chrome.storage.local.get('lastForm')]);
+  const hasKey = !!finder.apiKey;
+  $('fp-profile').checked = !!lastForm?.withProfile;
+  $('fp-contact').checked = !!lastForm?.withContact;
+  $('fp-email').disabled = !hasKey;
+  $('fp-email').checked = hasKey && !!lastForm?.withEmail;
+  $('fp-email-label').classList.toggle('disabled', !hasKey);
+  $('fp-email-hint').textContent = hasKey
+    ? '(uses 1 Hunter credit per person)'
+    : '(add an API key in the extension popup → Email finder first)';
+  // Email lookup and contact info both build on profile details
+  ['fp-email', 'fp-contact'].forEach((id) =>
+    $(id).addEventListener('change', (e) => e.target.checked && ($('fp-profile').checked = true))
+  );
+  $('fp-profile').addEventListener('change', (e) => {
+    if (!e.target.checked) $('fp-email').checked = $('fp-contact').checked = false;
+  });
+
+  $('fp-start').addEventListener('click', async () => {
+    const posts = postsForComments(job);
+    if (!posts.length) return;
+    const limit = Math.min(MAX_EXPORT, Math.max(1, parseInt($('fp-limit').value, 10) || 1));
+    const withEmail = $('fp-email').checked;
+    const withContact = $('fp-contact').checked;
+    const withProfile = $('fp-profile').checked || withEmail || withContact;
+    const author = job.meta.author || {};
+    const who = author.name || author.publicIdentifier || job.meta.input;
+    const created = await createJob({
+      id: newId(),
+      type: 'comments',
+      input: `${posts.length} posts by ${who}`,
+      fromPosts: {
+        jobId: job.meta.id,
+        who: author.publicIdentifier || job.meta.profile?.publicIdentifier || '',
+        url: author.url || job.meta.profile?.url || '',
+      },
+      sources: posts.map((p) => ({
+        post: parsePostInput(p.postUrl),
+        postUrl: p.postUrl,
+        postText: p.text.length > 300 ? `${p.text.slice(0, 300)}…` : p.text,
+        postedAt: p.postedAt,
+        socialDetailUrn: p.socialDetailUrn,
+        start: 0,
+        total: p.comments,
+        done: false,
+        count: 0,
+      })),
+      sortOrder: $('fp-sort').value,
+      limit,
+      withProfile,
+      withEmail,
+      withContact,
+    });
+    chrome.tabs.create({ url: chrome.runtime.getURL(`src/dashboard/dashboard.html?job=${created.id}`) });
+  });
+  renderFromPosts(job);
+}
+
+function renderFromPosts(job) {
+  $('from-posts').classList.toggle('hidden', job.readyRows.length === 0);
+  const posts = postsForComments(job);
+  const comments = posts.reduce((sum, p) => sum + p.comments, 0);
+  const running = job.status === STATUS.RUNNING;
+  $('fp-start').disabled = running || posts.length === 0;
+  $('fp-start').textContent = posts.length
+    ? `Export comments from ${posts.length} post${posts.length === 1 ? '' : 's'}`
+    : 'Export comments';
+  $('fp-note').textContent = running
+    ? 'Available when the posts export finishes or is paused, so the two don\'t run at the same time.'
+    : posts.length
+      ? `About ${comments.toLocaleString()} comments in total (before the per-post limit).`
+      : 'None of these posts have comments.';
 }
 
 main().catch((e) => {

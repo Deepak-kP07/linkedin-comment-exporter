@@ -4,7 +4,7 @@
     "description": "Extension name"
   },
   "extDescription": {
-    "message": "Export the people who commented on a LinkedIn post, with their comments, profile details and (optionally) work emails, to CSV, Excel or JSON.",
+    "message": "Export the people who commented on a LinkedIn post, or a person's posts with their engagement, to CSV, Excel or JSON. Optionally adds profile details and work emails.",
     "description": "Extension description"
   }
 }
